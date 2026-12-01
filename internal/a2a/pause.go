@@ -19,6 +19,8 @@ const (
 	UnsupportedNested        = "nested-subagent"
 	UnsupportedManyQuestions = "multiple-questions"
 	UnsupportedCredential    = "credential"
+	UnsupportedMalformed     = "malformed"
+	UnsupportedDuplicateKey  = "duplicate-key"
 
 	// subagentSep joins names in kagent's agent-tool names (ui/src/lib/utils.ts).
 	subagentSep = "__NS__"
@@ -42,6 +44,7 @@ type Pause struct {
 	Unsupported string      `json:"unsupported,omitempty"`
 
 	credential bool
+	malformed  bool
 	noParts    bool
 	nested     bool
 }
@@ -88,13 +91,16 @@ func (p *Pause) AddPart(meta map[string]json.RawMessage, data json.RawMessage) b
 		} `json:"args"`
 	}
 	if json.Unmarshal(data, &d) != nil {
-		return false
+		// Long-running call we can't read: it may be waiting on a decision.
+		p.malformed = true
+		p.Unsupported = p.unsupported()
+		return true
 	}
 	switch d.Name {
 	case credentialCall:
 		p.credential = true
 	case confirmationCall:
-		if p.hasConf(d.ID) {
+		if d.ID != "" && p.hasConf(d.ID) {
 			return true
 		}
 		pl := d.Args.Conf.Payload
@@ -146,12 +152,20 @@ func (p *Pause) unsupported() string {
 	if p.credential {
 		return UnsupportedCredential
 	}
+	if p.malformed {
+		return UnsupportedMalformed
+	}
 	questions := 0
-	empty := false
+	empty, dup := false, false
+	seen := map[string]bool{}
 	for _, it := range p.Items {
-		if it.Key == "" {
+		if it.Key == "" || it.ConfID == "" {
 			empty = true
 		}
+		if seen[it.Key] {
+			dup = true
+		}
+		seen[it.Key] = true
 		if it.Kind == ItemQuestions {
 			questions++
 		}
@@ -159,6 +173,8 @@ func (p *Pause) unsupported() string {
 	switch {
 	case empty:
 		return UnsupportedEmptyID
+	case dup:
+		return UnsupportedDuplicateKey
 	case p.noParts:
 		return UnsupportedNoParts
 	case p.nested:

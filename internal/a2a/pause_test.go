@@ -120,7 +120,7 @@ func TestPause_Unsupported(t *testing.T) {
 		{"no parts", []string{strings.Replace(subagentPart, `"hitl_parts":[
    {"originalFunctionCall":{"name":"scale","id":"in_1","args":{"replicas":0}}}]`, `"hitl_parts":[]`, 1)}, UnsupportedNoParts},
 		{"nested", []string{strings.Replace(subagentPart, `"name":"scale"`, `"name":"a__NS__b"`, 1)}, UnsupportedNested},
-		{"many questions", []string{askPart, strings.Replace(askPart, `"adk-conf-1"`, `"adk-conf-2"`, 1)}, UnsupportedManyQuestions},
+		{"many questions", []string{askPart, strings.NewReplacer(`"adk-conf-1"`, `"adk-conf-2"`, `"call_abc"`, `"call_xyz"`).Replace(askPart)}, UnsupportedManyQuestions},
 		{"credential", []string{cred}, UnsupportedCredential},
 		{"credential beats empty id", []string{strings.Replace(approvalPart, `"id":"call_del"`, `"id":""`, 1), cred}, UnsupportedCredential},
 	}
@@ -144,5 +144,51 @@ func TestPause_ArgsNotTruncated(t *testing.T) {
 	}
 	if a := p.Items[0].Args; len(a) <= 200<<10 || strings.Contains(a, truncatedMarker) {
 		t.Fatalf("args len %d", len(a))
+	}
+}
+
+func TestPause_EmptyConfIDKeepsItems(t *testing.T) {
+	a := strings.Replace(approvalPart, `"id":"conf-del"`, `"id":""`, 1)
+	b := strings.Replace(a, `"id":"call_del"`, `"id":"call_two"`, 1)
+	p := addAll(t, a, b)
+	if len(p.Items) != 2 || p.Unsupported != UnsupportedEmptyID {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestPause_DuplicateKey(t *testing.T) {
+	p := addAll(t, approvalPart, strings.Replace(approvalPart, `"id":"conf-del"`, `"id":"conf-other"`, 1))
+	if len(p.Items) != 2 || p.Unsupported != UnsupportedDuplicateKey {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestPause_Malformed(t *testing.T) {
+	p := &Pause{}
+	if !p.AddPart(meta(t, strings.Replace(approvalPart, `"id":"conf-del"`, `"id":5`, 1))) {
+		t.Fatal("want true")
+	}
+	if p.Unsupported != UnsupportedMalformed || p.Empty() {
+		t.Fatalf("got %+v", p)
+	}
+	p.AddPart(meta(t, approvalPart)) // sticky
+	if p.Unsupported != UnsupportedMalformed {
+		t.Fatalf("not sticky: %q", p.Unsupported)
+	}
+}
+
+func TestPause_SubagentTwoPartsDedupe(t *testing.T) {
+	two := strings.Replace(subagentPart, `"args":{"replicas":0}}}]`, `"args":{"replicas":0}}},
+   {"originalFunctionCall":{"name":"drain","id":"in_2","args":{}}}]`, 1)
+	p := addAll(t, two, two)
+	if want := []string{"in_1", "in_2"}; !reflect.DeepEqual(p.Keys(), want) || p.Unsupported != "" {
+		t.Fatalf("got %v %q", p.Keys(), p.Unsupported)
+	}
+}
+
+func TestPause_MixedDirectAndSubagent(t *testing.T) {
+	p := addAll(t, approvalPart, subagentPart)
+	if want := []string{"call_del", "in_1"}; !reflect.DeepEqual(p.Keys(), want) || p.Unsupported != "" {
+		t.Fatalf("got %v %q", p.Keys(), p.Unsupported)
 	}
 }
