@@ -18,6 +18,7 @@ const (
 	credentialCall   = "adk_request_credential"
 	askUserTool      = "ask_user"
 	resumeText       = "Answered questions"
+	batchText        = "Decided tool approvals"
 	skipText         = "Skipped questions"
 	skipReason       = "The user skipped the questions without answering."
 	maxTaskIDLen     = 128
@@ -115,10 +116,31 @@ func hidden(name string, response json.RawMessage) bool {
 }
 
 // Decision is a user's HITL decision: Type is "approve", "reject" or
-// "batch"; Answers holds the ask_user answers, if any.
+// "batch"; Answers holds the ask_user answers, if any. Batch decisions carry
+// per-key Decisions ("approve"|"reject") and Reasons; a uniform reject carries
+// Reason.
 type Decision struct {
-	Type    string
-	Answers [][]string
+	Type      string
+	Answers   [][]string
+	Decisions map[string]string
+	Reasons   map[string]string
+	Reason    string
+}
+
+// Outcome reports what the decision means for the item with the given key,
+// as kagent reads it: approve approves everything, reject rejects everything,
+// and in a batch a missing key counts as approved.
+func (d *Decision) Outcome(key string) (approved bool, reason string) {
+	switch d.Type {
+	case "reject":
+		return false, d.Reason
+	case "batch":
+		if d.Decisions[key] == "reject" {
+			return false, d.Reasons[key]
+		}
+		return true, ""
+	}
+	return true, ""
 }
 
 // ParseDecision reads a decision data part (one with a decision_type), or
@@ -129,11 +151,14 @@ func ParseDecision(data json.RawMessage) *Decision {
 		Answers []struct {
 			Answer []string `json:"answer"`
 		} `json:"ask_user_answers"`
+		Decisions map[string]string `json:"decisions"`
+		Reasons   map[string]string `json:"rejection_reasons"`
+		Reason    string            `json:"rejection_reason"`
 	}
 	if json.Unmarshal(data, &d) != nil || d.Type == nil {
 		return nil
 	}
-	out := &Decision{Type: *d.Type}
+	out := &Decision{Type: *d.Type, Decisions: d.Decisions, Reasons: d.Reasons, Reason: d.Reason}
 	if d.Answers != nil {
 		out.Answers = make([][]string, len(d.Answers))
 		for i, a := range d.Answers {

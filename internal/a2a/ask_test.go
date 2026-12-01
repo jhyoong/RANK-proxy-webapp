@@ -133,3 +133,26 @@ func TestValidTaskID(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDecision_Batch(t *testing.T) {
+	d := ParseDecision(json.RawMessage(`{"decision_type":"batch","decisions":{"a":"reject","b":"approve"},"rejection_reasons":{"a":"prod"}}`))
+	if d == nil || d.Type != "batch" {
+		t.Fatalf("got %+v", d)
+	}
+	for key, want := range map[string]struct {
+		ok     bool
+		reason string
+	}{"a": {false, "prod"}, "b": {true, ""}, "missing": {true, ""}} {
+		if ok, r := d.Outcome(key); ok != want.ok || r != want.reason {
+			t.Errorf("Outcome(%q) = %v, %q", key, ok, r)
+		}
+	}
+	rej := ParseDecision(json.RawMessage(`{"decision_type":"reject","rejection_reason":"no"}`))
+	if ok, r := rej.Outcome("any"); ok || r != "no" {
+		t.Errorf("reject: %v %q", ok, r)
+	}
+	app := ParseDecision(json.RawMessage(`{"decision_type":"approve","ask_user_answers":[{"answer":["x"]}]}`))
+	if ok, r := app.Outcome("any"); !ok || r != "" {
+		t.Errorf("approve: %v %q", ok, r)
+	}
+}
