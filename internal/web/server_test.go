@@ -131,12 +131,14 @@ func defaultListing() *clusters.Listing {
 
 // stubHistory returns the settable results and records the calls made.
 type stubHistory struct {
-	mu      sync.Mutex
-	convs   []history.Conversation
-	listErr error
-	tr      history.Transcript
-	trErr   error
-	calls   []string // "list" or "transcript:<id>"
+	mu        sync.Mutex
+	convs     []history.Conversation
+	listErr   error
+	tr        history.Transcript
+	trErr     error
+	paused    *a2a.Pause
+	pausedErr error
+	calls     []string // "list", "transcript:<id>" or "paused:<task>"
 }
 
 func (s *stubHistory) List(_ context.Context, _ []auth.SiteResult, _ clusters.Row) ([]history.Conversation, error) {
@@ -151,6 +153,13 @@ func (s *stubHistory) Transcript(_ context.Context, _ []auth.SiteResult, _ clust
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, "transcript:"+id)
 	return s.tr, s.trErr
+}
+
+func (s *stubHistory) Paused(_ context.Context, _ []auth.SiteResult, _ clusters.Row, _, taskID string) (*a2a.Pause, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, "paused:"+taskID)
+	return s.paused, s.pausedErr
 }
 
 func (s *stubHistory) callCount() int {
@@ -805,14 +814,21 @@ type stubChat struct {
 	started chan struct{}
 	ctxDone chan struct{}
 	slowErr chan error
+	// A decision on holdTask waits for hold to be closed.
+	holdTask string
+	hold     chan struct{}
 }
 
 func (s *stubChat) Send(ctx context.Context, _ []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out)) {
 	s.mu.Lock()
 	s.calls = append(s.calls, chatCall{row, principal, text, contextID, resume})
 	script := s.script
+	holdTask, hold := s.holdTask, s.hold
 	s.mu.Unlock()
 	s.started <- struct{}{}
+	if resume != nil && resume.TaskID == holdTask && hold != nil {
+		<-hold
+	}
 	for _, o := range script {
 		emit(o)
 	}
@@ -893,71 +909,391 @@ func TestChat_StreamsEvents(t *testing.T) {
 	}
 }
 
-func resumeBody(taskID string, answers any) string {
-	b, _ := json.Marshal(map[string]any{"context_id": testCtxID, "task_id": taskID, "answers": answers})
+// testPause is a step paused on two tool approvals, one from a subagent.
+func testPause() *a2a.Pause {
+	return &a2a.Pause{Items: []a2a.PauseItem{
+		{Key: "call_del", ConfID: "conf-del", Kind: a2a.ItemTool, Name: "delete_pod", Args: `{"name":"web-1"}`},
+		{Key: "call_scale", ConfID: "conf-sub", Kind: a2a.ItemTool, Name: "scale", Subagent: "k8s_agent", Args: `{}`},
+	}}
+}
+
+// askPause is a step paused on one ask_user item with two questions.
+func askPause() *a2a.Pause {
+	return &a2a.Pause{Items: []a2a.PauseItem{{Key: "call_ask", ConfID: "conf-ask", Kind: a2a.ItemQuestions, Name: "ask_user",
+		Questions: []a2a.Question{{Question: "Which env?"}, {Question: "Anything else?"}}}}}
+}
+
+func decideBody(taskID string, fields map[string]any) string {
+	m := map[string]any{"context_id": testCtxID, "task_id": taskID}
+	for k, v := range fields {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
 	return string(b)
 }
 
-func TestChat_Resume(t *testing.T) {
-	hs := newHarness(t, true)
-	c := hs.login(t)
-	rr := hs.postChat("/clusters/site-1/c-abc12/chat", resumeBody("task-1", [][]string{{"prod"}, {"a", "b"}}), "application/json", hs.csrfOf(t, c), c)
-	if rr.Code != 200 || len(hs.ch.calls) != 1 {
-		t.Fatalf("status %d calls %d", rr.Code, len(hs.ch.calls))
+var approveBoth = map[string]any{"decisions": map[string]string{"call_del": "approve", "call_scale": "approve"}}
+
+const chatPath = "/clusters/site-1/c-abc12/chat"
+
+// decisionLogs returns the hitl_decision records in a JSON log.
+func decisionLogs(t *testing.T, out string) []map[string]any {
+	t.Helper()
+	var recs []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if m["event"] == "hitl_decision" {
+			recs = append(recs, m)
+		}
 	}
-	r := hs.ch.calls[0].resume
-	if r == nil || r.TaskID != "task-1" || !reflect.DeepEqual(r.Answers, [][]string{{"prod"}, {"a", "b"}}) {
+	return recs
+}
+
+func (hs harness) logTo() *syncBuf {
+	var buf syncBuf
+	hs.srv.log = slog.New(slog.NewJSONHandler(&buf, nil))
+	return &buf
+}
+
+func TestChat_Decide_OK(t *testing.T) {
+	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.paused = testPause()
+	c := hs.login(t)
+	body := decideBody("task-1", map[string]any{"decisions": approveBoth["decisions"], "name": "bogus_tool", "subagent": "bogus"})
+	rr := hs.postChat(chatPath, body, "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != 200 || hs.ch.count() != 1 {
+		t.Fatalf("status %d calls %d body %q", rr.Code, hs.ch.count(), rr.Body.String())
+	}
+	call := hs.ch.calls[0]
+	r := call.resume
+	want := map[string]a2a.Choice{"call_del": {Approve: true}, "call_scale": {Approve: true}}
+	if r == nil || r.TaskID != "task-1" || r.Pause != hs.hist.paused || !reflect.DeepEqual(r.Choices, want) || r.Answers != nil {
 		t.Fatalf("resume %+v", r)
 	}
-	if hs.ch.calls[0].contextID != testCtxID {
-		t.Fatalf("call %+v", hs.ch.calls[0])
+	if call.contextID != testCtxID || call.principal != principal {
+		t.Fatalf("call %+v", call)
+	}
+	if !slices.Equal(hs.hist.calls, []string{"paused:task-1"}) {
+		t.Fatalf("history calls %v", hs.hist.calls)
+	}
+	recs := decisionLogs(t, logs.String())
+	if len(recs) != 1 {
+		t.Fatalf("records %d: %s", len(recs), logs.String())
+	}
+	rec := recs[0]
+	if rec["principal"] != principal || rec["site"] != "site-1" || rec["cluster"] != "c-abc12" ||
+		rec["context_id"] != testCtxID || rec["task_id"] != "task-1" || rec["answered"] != float64(0) {
+		t.Fatalf("record %v", rec)
+	}
+	wantItems := `"items":[{"key":"call_del","name":"delete_pod","subagent":"","decision":"approve","reason":""},` +
+		`{"key":"call_scale","name":"scale","subagent":"k8s_agent","decision":"approve","reason":""}]`
+	if !strings.Contains(logs.String(), wantItems) {
+		t.Fatalf("items: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "bogus") {
+		t.Fatal("request fields reached the log")
 	}
 }
 
-func TestChat_Skip(t *testing.T) {
+func TestChat_Decide_Answers(t *testing.T) {
 	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.paused = askPause()
 	c := hs.login(t)
-	body := `{"context_id":"` + testCtxID + `","task_id":"task-1","skip":true}`
-	rr := hs.postChat("/clusters/site-1/c-abc12/chat", body, "application/json", hs.csrfOf(t, c), c)
-	if rr.Code != 200 || len(hs.ch.calls) != 1 {
-		t.Fatalf("status %d calls %d", rr.Code, len(hs.ch.calls))
+	body := decideBody("task-1", map[string]any{"decisions": map[string]string{"call_ask": "approve"}, "answers": [][]string{{"prod"}, {"a", "b"}}})
+	rr := hs.postChat(chatPath, body, "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != 200 || hs.ch.count() != 1 {
+		t.Fatalf("status %d calls %d", rr.Code, hs.ch.count())
 	}
-	if r := hs.ch.calls[0].resume; r == nil || !r.Skip || r.TaskID != "task-1" || r.Answers != nil {
+	if r := hs.ch.calls[0].resume; !reflect.DeepEqual(r.Answers, [][]string{{"prod"}, {"a", "b"}}) {
 		t.Fatalf("resume %+v", r)
+	}
+	recs := decisionLogs(t, logs.String())
+	if len(recs) != 1 || recs[0]["answered"] != float64(2) {
+		t.Fatalf("records %v", recs)
+	}
+	if !strings.Contains(logs.String(), `"items":[{"key":"call_ask","name":"ask_user","subagent":"","decision":"approve","reason":""}]`) {
+		t.Fatalf("items: %s", logs.String())
 	}
 }
 
-func TestChat_ResumeRejects(t *testing.T) {
+// wantNoDecision checks that a decision was refused before Send and the audit log.
+func wantNoDecision(t *testing.T, hs harness, logs *syncBuf) {
+	t.Helper()
+	if n := hs.ch.count(); n != 0 {
+		t.Fatalf("Send called %d times", n)
+	}
+	if recs := decisionLogs(t, logs.String()); len(recs) != 0 {
+		t.Fatalf("decision logged: %v", recs)
+	}
+}
+
+const staleCopy = "This request has already been decided or has changed. Reopen the conversation to see where it is."
+
+func TestChat_Decide_Stale(t *testing.T) {
+	for _, err := range []error{history.ErrNotPaused, history.ErrNotFound} {
+		hs := newHarness(t, true)
+		logs := hs.logTo()
+		hs.hist.pausedErr = err
+		c := hs.login(t)
+		rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+		if rr.Code != http.StatusConflict || strings.TrimSpace(rr.Body.String()) != staleCopy {
+			t.Fatalf("%v: status %d body %q", err, rr.Code, rr.Body.String())
+		}
+		wantNoDecision(t, hs, logs)
+	}
+}
+
+func TestChat_Decide_KeysMismatch(t *testing.T) {
+	for name, d := range map[string]map[string]string{
+		"missing": {"call_del": "approve"},
+		"extra":   {"call_del": "approve", "call_scale": "approve", "call_other": "approve"},
+		"other":   {"call_del": "approve", "call_other": "approve"},
+	} {
+		hs := newHarness(t, true)
+		logs := hs.logTo()
+		hs.hist.paused = testPause()
+		c := hs.login(t)
+		rr := hs.postChat(chatPath, decideBody("task-1", map[string]any{"decisions": d}), "application/json", hs.csrfOf(t, c), c)
+		if rr.Code != http.StatusConflict || strings.TrimSpace(rr.Body.String()) != staleCopy {
+			t.Fatalf("%s: status %d body %q", name, rr.Code, rr.Body.String())
+		}
+		wantNoDecision(t, hs, logs)
+	}
+}
+
+func TestChat_Decide_Unsupported(t *testing.T) {
 	hs := newHarness(t, true)
+	logs := hs.logTo()
+	p := testPause()
+	p.Unsupported = a2a.UnsupportedManyQuestions
+	hs.hist.paused = p
+	c := hs.login(t)
+	rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != http.StatusConflict || strings.TrimSpace(rr.Body.String()) != staleCopy {
+		t.Fatalf("status %d body %q", rr.Code, rr.Body.String())
+	}
+	wantNoDecision(t, hs, logs)
+}
+
+func TestChat_Decide_ReadBackErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{history.ErrForbidden, 403}, {fmt.Errorf("boom"), 502}} {
+		hs := newHarness(t, true)
+		logs := hs.logTo()
+		hs.hist.pausedErr = tc.err
+		c := hs.login(t)
+		rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+		if rr.Code != tc.want {
+			t.Fatalf("%v: status %d", tc.err, rr.Code)
+		}
+		wantNoDecision(t, hs, logs)
+		if tc.want == 502 && !strings.Contains(logs.String(), `"event":"history_failed"`) {
+			t.Fatalf("log %s", logs.String())
+		}
+	}
+}
+
+func TestChat_Decide_ReadBackExpired(t *testing.T) {
+	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.pausedErr = history.ErrExpired
+	c := hs.login(t)
+	rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d", rr.Code)
+	}
+	wantNoDecision(t, hs, logs)
+	if _, ok := hs.store.Get(c.Value); ok {
+		t.Fatal("session still present")
+	}
+	if rr := hs.do("GET", "/home", nil, c); rr.Code != http.StatusSeeOther {
+		t.Fatalf("home after expiry: %d", rr.Code)
+	}
+}
+
+// postAsync posts in the background and returns the recorder once done.
+func (hs harness) postAsync(body, csrf string, c *http.Cookie) <-chan *httptest.ResponseRecorder {
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- hs.postChat(chatPath, body, "application/json", csrf, c) }()
+	return done
+}
+
+func TestChat_Decide_LockHeld(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.hist.paused = testPause()
+	hs.ch.holdTask, hs.ch.hold = "task-1", make(chan struct{})
+	c1, c2 := hs.login(t), hs.login(t)
+	first := hs.postAsync(decideBody("task-1", approveBoth), hs.csrfOf(t, c1), c1)
+	waitFor(t, hs.ch.started, "first Send")
+
+	defer func() {
+		select {
+		case <-hs.ch.hold:
+		default:
+			close(hs.ch.hold)
+		}
+	}()
+	// Bounded waits: without the lock the second request would block on hold.
+	wait := func(what string, done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		t.Helper()
+		select {
+		case rr := <-done:
+			return rr
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still running (not locked out?)", what)
+			return nil
+		}
+	}
+	rr := wait("second", hs.postAsync(decideBody("task-1", approveBoth), hs.csrfOf(t, c2), c2))
+	if rr.Code != http.StatusConflict || strings.TrimSpace(rr.Body.String()) != "This request is already being decided" {
+		t.Fatalf("second: status %d body %q", rr.Code, rr.Body.String())
+	}
+	other := wait("other task", hs.postAsync(decideBody("task-2", approveBoth), hs.csrfOf(t, c2), c2))
+	if other.Code != 200 {
+		t.Fatalf("other task: status %d", other.Code)
+	}
+	close(hs.ch.hold)
+	if rr := <-first; rr.Code != 200 {
+		t.Fatalf("first: status %d", rr.Code)
+	}
+	if n := hs.ch.count(); n != 2 {
+		t.Fatalf("Send calls %d", n)
+	}
+}
+
+func TestChat_Decide_LockReleasedAfterReply(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.hist.paused = testPause()
+	c1, c2 := hs.login(t), hs.login(t)
+	for i, c := range []*http.Cookie{c1, c2, c1} {
+		rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+		if rr.Code != 200 {
+			t.Fatalf("decision %d: status %d", i, rr.Code)
+		}
+	}
+	hs.srv.mu.Lock()
+	n := len(hs.srv.deciding)
+	hs.srv.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("locks held: %d", n)
+	}
+}
+
+func TestChat_Decide_LockReleasedOnRefusal(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.hist.pausedErr = history.ErrNotPaused
+	c := hs.login(t)
+	if rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c); rr.Code != 409 {
+		t.Fatalf("status %d", rr.Code)
+	}
+	hs.hist.pausedErr, hs.hist.paused = nil, testPause()
+	if rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c); rr.Code != 200 {
+		t.Fatalf("after refusal: status %d", rr.Code)
+	}
+}
+
+func TestChat_Decide_BadShape(t *testing.T) {
+	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.paused = testPause()
 	c := hs.login(t)
 	csrf := hs.csrfOf(t, c)
-	many := make([][]string, 51)
-	for i := range many {
-		many[i] = []string{"x"}
+	many := map[string]string{}
+	for i := 0; i < 51; i++ {
+		many[fmt.Sprintf("k%d", i)] = "approve"
 	}
+	manyAnswers := make([][]string, 51)
+	for i := range manyAnswers {
+		manyAnswers[i] = []string{"x"}
+	}
+	rej := map[string]string{"call_del": "reject", "call_scale": "approve"}
 	for _, tc := range []struct {
 		name, body string
 		want       int
 	}{
-		{"task without answers", resumeBody("task-1", nil), 400},
-		{"answers without task", resumeBody("", [][]string{{"x"}}), 400},
-		{"bad task id", resumeBody("../x", [][]string{{"x"}}), 400},
-		{"empty answers", resumeBody("task-1", [][]string{}), 400},
-		{"unanswered question", resumeBody("task-1", [][]string{{"x"}, {" "}}), 400},
-		{"too many questions", resumeBody("task-1", many), 400},
-		{"answers too long", resumeBody("task-1", [][]string{{strings.Repeat("x", 8193)}}), 413},
-		{"bad context id", `{"context_id":"abc","task_id":"task-1","answers":[["x"]]}`, 400},
-		{"skip with answers", `{"context_id":"` + testCtxID + `","task_id":"task-1","skip":true,"answers":[["x"]]}`, 400},
-		{"skip without task", `{"context_id":"` + testCtxID + `","skip":true}`, 400},
+		{"maybe", decideBody("task-1", map[string]any{"decisions": map[string]string{"call_del": "maybe", "call_scale": "approve"}}), 400},
+		{"reason on approved key", decideBody("task-1", map[string]any{"decisions": rej, "reasons": map[string]string{"call_scale": "x"}}), 400},
+		{"reason on unknown key", decideBody("task-1", map[string]any{"decisions": rej, "reasons": map[string]string{"nope": "x"}}), 400},
+		{"reason too long", decideBody("task-1", map[string]any{"decisions": rej, "reasons": map[string]string{"call_del": strings.Repeat("x", 1001)}}), 413},
+		{"51 decisions", decideBody("task-1", map[string]any{"decisions": many}), 400},
+		{"empty decisions", decideBody("task-1", map[string]any{"decisions": map[string]string{}}), 400},
+		{"no decisions", decideBody("task-1", nil), 400},
+		{"bad key", decideBody("task-1", map[string]any{"decisions": map[string]string{"a b": "approve"}}), 400},
+		{"bad task id", decideBody("../x", approveBoth), 400},
+		{"bad context id", `{"context_id":"abc","task_id":"task-1","decisions":{"call_del":"approve"}}`, 400},
+		{"decisions without task", decideBody("", approveBoth), 400},
+		{"reasons without task", decideBody("", map[string]any{"text": "hi", "reasons": map[string]string{"call_del": "x"}}), 400},
+		{"answers without task", decideBody("", map[string]any{"text": "hi", "answers": [][]string{{"x"}}}), 400},
+		{"empty answers", decideBody("task-1", map[string]any{"decisions": approveBoth["decisions"], "answers": [][]string{}}), 400},
+		{"unanswered question", decideBody("task-1", map[string]any{"decisions": approveBoth["decisions"], "answers": [][]string{{"x"}, {" "}}}), 400},
+		{"too many questions", decideBody("task-1", map[string]any{"decisions": approveBoth["decisions"], "answers": manyAnswers}), 400},
+		{"answers too long", decideBody("task-1", map[string]any{"decisions": approveBoth["decisions"], "answers": [][]string{{strings.Repeat("x", 8193)}}}), 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if rr := hs.postChat("/clusters/site-1/c-abc12/chat", tc.body, "application/json", csrf, c); rr.Code != tc.want {
+			if rr := hs.postChat(chatPath, tc.body, "application/json", csrf, c); rr.Code != tc.want {
 				t.Fatalf("status %d, want %d", rr.Code, tc.want)
 			}
 		})
 	}
-	if n := hs.ch.count(); n != 0 {
-		t.Fatalf("Send called %d times", n)
+	wantNoDecision(t, hs, logs)
+	if n := hs.hist.callCount(); n != 0 {
+		t.Fatalf("history called %d times", n)
+	}
+}
+
+func TestChat_Decide_AnswersWithReject(t *testing.T) {
+	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.paused = &a2a.Pause{Items: append(askPause().Items, testPause().Items[0])}
+	c := hs.login(t)
+	body := decideBody("task-1", map[string]any{"decisions": map[string]string{"call_ask": "approve", "call_del": "reject"},
+		"answers": [][]string{{"prod"}, {"x"}}})
+	if rr := hs.postChat(chatPath, body, "application/json", hs.csrfOf(t, c), c); rr.Code != 400 {
+		t.Fatalf("status %d", rr.Code)
+	}
+	// Answers that don't match the questions are a 400 too.
+	body = decideBody("task-1", map[string]any{"decisions": map[string]string{"call_ask": "approve", "call_del": "approve"},
+		"answers": [][]string{{"prod"}}})
+	if rr := hs.postChat(chatPath, body, "application/json", hs.csrfOf(t, c), c); rr.Code != 400 {
+		t.Fatalf("mismatch: status %d", rr.Code)
+	}
+	wantNoDecision(t, hs, logs)
+}
+
+func TestChat_Decide_ReasonCappedInLog(t *testing.T) {
+	hs := newHarness(t, true)
+	logs := hs.logTo()
+	hs.hist.paused = testPause()
+	c := hs.login(t)
+	// 900 runes in 1,000 bytes; a 500-byte cut would split an "é".
+	reason := strings.Repeat("x", 399) + strings.Repeat("é", 100) + strings.Repeat("x", 401)
+	body := decideBody("task-1", map[string]any{"decisions": map[string]string{"call_del": "reject", "call_scale": "approve"},
+		"reasons": map[string]string{"call_del": reason}})
+	rr := hs.postChat(chatPath, body, "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != 200 {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if r := hs.ch.calls[0].resume; r.Choices["call_del"].Reason != reason {
+		t.Fatal("reason not passed to Send in full")
+	}
+	recs := decisionLogs(t, logs.String())
+	if len(recs) != 1 {
+		t.Fatalf("records %d", len(recs))
+	}
+	items := recs[0]["items"].([]any)
+	got := items[0].(map[string]any)
+	if got["decision"] != "reject" || got["reason"] != string([]rune(reason)[:500]) {
+		t.Fatalf("item %v", got)
 	}
 }
 

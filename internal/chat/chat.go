@@ -61,12 +61,14 @@ type Pause struct {
 	a2a.Pause
 }
 
-// Resume answers the ask_user request paused in TaskID: one answer list per
-// question, in question order, or Skip to decline it.
+// Resume decides the step paused in TaskID. Pause is the step as read back
+// from kagent; Choices has one entry per waiting item and Answers holds the
+// ask_user answers, if any. The caller must have run a2a.Validate on them.
 type Resume struct {
 	TaskID  string
+	Pause   *a2a.Pause
+	Choices map[string]a2a.Choice
 	Answers [][]string
-	Skip    bool
 }
 
 // State is a task state change.
@@ -152,7 +154,7 @@ type next struct {
 }
 
 // Send relays text to the agent on row's cluster and emits the reply. With a
-// non-nil resume it answers a paused ask_user request instead, and text is
+// non-nil resume it decides a paused step instead, and text is
 // ignored. It always emits exactly one done, last, and returns only after the
 // upstream body is closed and its reader goroutine has exited.
 func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *Resume, emit func(Out)) {
@@ -196,11 +198,8 @@ func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row cluster
 	rctx, cancel := context.WithTimeout(ctx, s.cfg.MaxDuration)
 	defer cancel()
 	req := a2a.StreamRequest(text, contextID)
-	switch {
-	case resume != nil && resume.Skip:
-		req = a2a.SkipRequest(contextID, resume.TaskID)
-	case resume != nil:
-		req = a2a.ResumeRequest(contextID, resume.TaskID, resume.Answers)
+	if resume != nil {
+		req = a2a.DecideRequest(contextID, resume.TaskID, resume.Pause, resume.Choices, resume.Answers)
 	}
 	body, err := c.PostStream(rctx, bearer, a2a.Path(row.ID, s.kagent), req, s.cfg.IdleTimeout)
 	if err != nil {

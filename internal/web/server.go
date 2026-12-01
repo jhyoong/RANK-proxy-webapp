@@ -58,6 +58,7 @@ type Clusters interface {
 type History interface {
 	List(ctx context.Context, sites []auth.SiteResult, row clusters.Row) ([]history.Conversation, error)
 	Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) (history.Transcript, error)
+	Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, contextID, taskID string) (*a2a.Pause, error)
 }
 
 type server struct {
@@ -76,8 +77,9 @@ type server struct {
 	fbLim   *ratelimit.Limiter
 	trusted []netip.Prefix
 
-	mu     sync.Mutex
-	active map[string]bool // session IDs with a running chat reply
+	mu       sync.Mutex
+	active   map[string]bool // session IDs with a running chat reply
+	deciding map[string]bool // site+"/"+cluster+"/"+taskID of decisions being sent
 }
 
 // New returns the portal's HTTP handler.
@@ -88,7 +90,7 @@ func New(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *ses
 
 func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (*server, http.Handler, error) {
 	s := &server{cfg: cfg, authn: a, cl: c, ch: ch, hist: h, now: time.Now, store: store, version: version, log: log,
-		pages: map[string]*template.Template{}, active: map[string]bool{}}
+		pages: map[string]*template.Template{}, active: map[string]bool{}, deciding: map[string]bool{}}
 	for _, p := range cfg.Login.TrustedProxies {
 		pf, err := netip.ParsePrefix(p)
 		if err != nil {

@@ -440,58 +440,71 @@ func TestSend_PauseOnceForWorkingAndFinal(t *testing.T) {
 	}
 }
 
-func TestSend_Resume(t *testing.T) {
+// pauseFirst sends a message that makes the fake agent pause and returns the
+// pause it emitted.
+func pauseFirst(t *testing.T, e env, text, ctxID string) chat.Pause {
+	t.Helper()
+	ps := pausesOf(e.send(t, context.Background(), text, ctxID))
+	if len(ps) != 1 || ps[0].TaskID == "" {
+		t.Fatalf("pauses = %+v", ps)
+	}
+	return ps[0]
+}
+
+func TestSend_DecideBatch(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{}, baseCfg())
 	ctxID := a2a.NewUUID()
-	first := e.send(t, context.Background(), "ask me", ctxID)
-	task := checkDone(t, first).TaskID
+	p := pauseFirst(t, e, ranchertest.ApprovalTrigger, ctxID)
 	var r recorder
-	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID,
-		&chat.Resume{TaskID: task, Answers: [][]string{{"default"}, {"pods", "services"}}}, r.emit)
+	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
+		Choices: map[string]a2a.Choice{"call_del": {Reason: "not prod"}, "call_scale": {Approve: true}}}, r.emit)
+	outs := r.all()
+	if d := checkDone(t, outs); d.State != "completed" || d.TaskID != p.TaskID || len(errorsOf(outs)) != 0 {
+		t.Fatalf("outs = %v", types(outs))
+	}
+	msg := e.f.LastChatBody()["params"].(map[string]any)["message"].(map[string]any)
+	parts := msg["parts"].([]any)
+	data := parts[0].(map[string]any)["data"].(map[string]any)
+	want := map[string]any{"decision_type": "batch",
+		"decisions":         map[string]any{"call_del": "reject", "call_scale": "approve"},
+		"rejection_reasons": map[string]any{"call_del": "not prod"}}
+	if msg["taskId"] != p.TaskID || msg["contextId"] != ctxID || !reflect.DeepEqual(data, want) ||
+		parts[1].(map[string]any)["text"] != "Decided tool approvals" {
+		t.Fatalf("message = %v", msg)
+	}
+}
+
+func TestSend_DecideAnswers(t *testing.T) {
+	e := setup(t, ranchertest.FakeCluster{}, baseCfg())
+	ctxID := a2a.NewUUID()
+	p := pauseFirst(t, e, ranchertest.AskTrigger, ctxID)
+	key := p.Keys()[0]
+	var r recorder
+	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
+		Choices: map[string]a2a.Choice{key: {Approve: true}}, Answers: [][]string{{"pods", "services"}}}, r.emit)
 	outs := r.all()
 	if errs := errorsOf(outs); len(errs) != 0 {
 		t.Fatalf("errors = %q", errs)
 	}
-	if d := checkDone(t, outs); d.State != "completed" || d.TaskID != task {
+	if d := checkDone(t, outs); d.State != "completed" || d.TaskID != p.TaskID {
 		t.Fatalf("done = %+v", d)
 	}
 	msg := e.f.LastChatBody()["params"].(map[string]any)["message"].(map[string]any)
-	if msg["taskId"] != task || msg["contextId"] != ctxID {
+	data := msg["parts"].([]any)[0].(map[string]any)["data"].(map[string]any)
+	if msg["taskId"] != p.TaskID || data["decision_type"] != "approve" {
 		t.Fatalf("message = %v", msg)
 	}
 	var answer string
 	for _, o := range outs {
-		if o.Type == "answer" || o.Type == "progress" {
-			if a, ok := o.Data.(chat.Answer); ok {
-				answer = a.Text
-			}
-			if p, ok := o.Data.(chat.Progress); ok {
-				answer = p.Text
-			}
+		if a, ok := o.Data.(chat.Answer); ok {
+			answer = a.Text
 		}
-		if o.Type == "tool_result" && o.Data.(chat.ToolResult).Name != "ask_user" {
-			t.Fatalf("unexpected result %+v", o.Data)
+		if pr, ok := o.Data.(chat.Progress); ok {
+			answer = pr.Text
 		}
 	}
-	if answer != "Thanks, you chose [[default] [pods services]]." {
+	if answer != "Thanks, you chose [[pods services]]." {
 		t.Fatalf("answer = %q; outs = %v", answer, types(outs))
-	}
-}
-
-func TestSend_Skip(t *testing.T) {
-	e := setup(t, ranchertest.FakeCluster{}, baseCfg())
-	ctxID := a2a.NewUUID()
-	task := checkDone(t, e.send(t, context.Background(), "ask me", ctxID)).TaskID
-	var r recorder
-	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID, &chat.Resume{TaskID: task, Skip: true}, r.emit)
-	outs := r.all()
-	if d := checkDone(t, outs); d.State != "completed" || len(errorsOf(outs)) != 0 {
-		t.Fatalf("outs = %v", types(outs))
-	}
-	msg := e.f.LastChatBody()["params"].(map[string]any)["message"].(map[string]any)
-	data := msg["parts"].([]any)[0].(map[string]any)["data"].(map[string]any)
-	if msg["taskId"] != task || data["decision_type"] != "reject" {
-		t.Fatalf("message = %v", msg)
 	}
 }
 

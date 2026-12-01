@@ -1,10 +1,28 @@
 package a2a
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+// askPart is a kagent (Python ADK) ask_user confirmation data part.
+const askPart = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
+"data":{"name":"adk_request_confirmation","id":"adk-conf-1","args":{
+ "originalFunctionCall":{"name":"ask_user","id":"call_abc","args":{"questions":[
+   {"question":"Which env?","choices":["dev","prod"],"multiple":false},
+   {"question":"Anything else?"}]}},
+ "toolConfirmation":{"hint":"Which env?; Anything else?","confirmed":false,"payload":null}}}}`
+
+func meta(t *testing.T, part string) (map[string]json.RawMessage, json.RawMessage) {
+	t.Helper()
+	var p rawPart
+	if err := json.Unmarshal([]byte(part), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p.Metadata, p.Data
+}
 
 const approvalPart = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
 "data":{"name":"adk_request_confirmation","id":"conf-del","args":{
