@@ -21,6 +21,11 @@ const (
 	UnsupportedCredential    = "credential"
 	UnsupportedMalformed     = "malformed"
 	UnsupportedDuplicateKey  = "duplicate-key"
+	UnsupportedInvalidKey    = "invalid-key"
+	UnsupportedTooManyItems  = "too-many-items"
+
+	// MaxPauseItems is the most items the portal accepts decisions for in one step.
+	MaxPauseItems = 50
 
 	// subagentSep joins names in kagent's agent-tool names (ui/src/lib/utils.ts).
 	subagentSep = "__NS__"
@@ -156,11 +161,14 @@ func (p *Pause) unsupported() string {
 		return UnsupportedMalformed
 	}
 	questions := 0
-	empty, dup := false, false
+	empty, dup, invalid := false, false, false
 	seen := map[string]bool{}
 	for _, it := range p.Items {
 		if it.Key == "" || it.ConfID == "" {
 			empty = true
+		}
+		if !ValidTaskID(it.Key) {
+			invalid = true
 		}
 		if seen[it.Key] {
 			dup = true
@@ -175,6 +183,10 @@ func (p *Pause) unsupported() string {
 		return UnsupportedEmptyID
 	case dup:
 		return UnsupportedDuplicateKey
+	case invalid:
+		return UnsupportedInvalidKey
+	case len(p.Items) > MaxPauseItems:
+		return UnsupportedTooManyItems
 	case p.noParts:
 		return UnsupportedNoParts
 	case p.nested:

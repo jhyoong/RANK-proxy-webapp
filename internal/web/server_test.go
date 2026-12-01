@@ -1251,6 +1251,50 @@ func TestChat_Decide_BadShape(t *testing.T) {
 	}
 }
 
+// TestChat_Decide_MaximalBodyFits checks that the largest valid decision is
+// not refused by the body limit: 50 items with 128-byte keys and 1,000-byte
+// reasons that JSON-escape to 6 bytes each, plus answers of MaxMessageBytes.
+func TestChat_Decide_MaximalBodyFits(t *testing.T) {
+	hs := newHarness(t, true)
+	p := &a2a.Pause{}
+	decisions, reasons := map[string]string{}, map[string]string{}
+	for i := 0; i < 50; i++ {
+		k := fmt.Sprintf("%03d", i) + strings.Repeat("k", 125)
+		p.Items = append(p.Items, a2a.PauseItem{Key: k, ConfID: "conf-" + k, Kind: a2a.ItemTool, Name: "t"})
+		decisions[k], reasons[k] = "reject", strings.Repeat("<", 1000) // json.Marshal writes \u003c
+	}
+	hs.hist.paused = p
+	c := hs.login(t)
+	csrf := hs.csrfOf(t, c)
+	body := decideBody("task-1", map[string]any{"decisions": decisions, "reasons": reasons})
+	if rr := hs.postChat(chatPath, body, "application/json", csrf, c); rr.Code != 200 {
+		t.Fatalf("reasons only (%d bytes): status %d", len(body), rr.Code)
+	}
+	// With answers too the decision is refused (answers with a reject), but
+	// by validation, not by the body limit.
+	body = decideBody("task-1", map[string]any{"decisions": decisions, "reasons": reasons,
+		"answers": [][]string{{strings.Repeat("<", 8192)}}})
+	if rr := hs.postChat(chatPath, body, "application/json", csrf, c); rr.Code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("with answers (%d bytes): 413", len(body))
+	}
+}
+
+// TestChat_Decide_ForbiddenCopy checks that a 403 from the read-back says the
+// user lacks kagent access, unlike the CSRF 403.
+func TestChat_Decide_ForbiddenCopy(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.hist.pausedErr = history.ErrForbidden
+	c := hs.login(t)
+	rr := hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", hs.csrfOf(t, c), c)
+	if rr.Code != 403 || strings.TrimSpace(rr.Body.String()) != "You don't have kagent access on this cluster" {
+		t.Fatalf("status %d body %q", rr.Code, rr.Body.String())
+	}
+	rr = hs.postChat(chatPath, decideBody("task-1", approveBoth), "application/json", "wrong", c)
+	if rr.Code != 403 || strings.TrimSpace(rr.Body.String()) != "invalid CSRF token" {
+		t.Fatalf("csrf: status %d body %q", rr.Code, rr.Body.String())
+	}
+}
+
 func TestChat_Decide_AnswersWithReject(t *testing.T) {
 	hs := newHarness(t, true)
 	logs := hs.logTo()

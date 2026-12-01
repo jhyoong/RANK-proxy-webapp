@@ -285,8 +285,10 @@
       card = askCard(qi);
     } else {
       card = el('section', 'ask approval');
-      card.setAttribute('aria-label', 'Approval request from the agent');
-      card.appendChild(el('p', 'ask-title', tls.length > 1 ? 'Approve these tool calls?' : 'Approve this tool call?'));
+      card.setAttribute('aria-label', tls.length ? 'Approval request from the agent' : 'Request from the agent');
+      // No tool rows (e.g. a credential request): don't ask to approve one.
+      card.appendChild(el('p', 'ask-title', !tls.length ? 'The agent is waiting for you'
+        : tls.length > 1 ? 'Approve these tool calls?' : 'Approve this tool call?'));
     }
 
     if (p.unsupported) {
@@ -331,6 +333,12 @@
         r.approve.setAttribute('aria-pressed', d === 'approve' ? 'true' : 'false');
         r.reject.setAttribute('aria-pressed', d === 'reject' ? 'true' : 'false');
         lab.hidden = d !== 'reject';
+        // Leaving Reject drops the reason: a hidden one must not grey out
+        // Reject all, nor be sent later.
+        if (d !== 'reject') {
+          r.reason.value = '';
+          r.tooLong.hidden = true;
+        }
         update();
       }
       r.set = set;
@@ -375,8 +383,11 @@
       if (note) note.hidden = !anyReject;
       rejectAll.disabled = busy || !rows.every(reasonOk);
       skip.disabled = busy || !decided || !reasonsOk;
+      // A questions item with no questions has nothing to submit (the
+      // server refuses empty answers): only Skip, or a Reject, sends it.
       submit.disabled = skip.disabled ||
-        (qf && !anyReject && !qf.answers().every(function (a) { return a.length > 0; }));
+        (qf && !anyReject && (!(qi.questions || []).length ||
+          !qf.answers().every(function (a) { return a.length > 0; })));
     }
     // collect builds the decision: every key, reasons for rejected tools
     // that have one, and the answers when the questions are answered.
@@ -672,6 +683,7 @@
     var signal = ctrl.signal;
     var follow = false;  // kagent may still be running the turn
     var reload = false;  // the conversation changed under a decision
+    var streamed = false; // the portal accepted the request (200)
     composer('streaming');
     try {
       var resp = await fetch(chatUrl, {
@@ -682,17 +694,21 @@
       if (resp.status !== 200) {
         // A decision that no longer fits the step: the server says why.
         var why = '';
-        if (body.decisions && resp.status === 409) why = (await resp.text()).trim();
-        if (why && why !== 'cluster disconnected') {
+        if (body.decisions && (resp.status === 409 || resp.status === 403)) why = (await resp.text()).trim();
+        if (resp.status === 409 && why && why !== 'cluster disconnected') {
           conflict = why;
           addNotice(why, 'warning');
           reload = true;
           return;
         }
         restore();
-        httpError(resp.status);
+        // A 403 on a decision that isn't the CSRF check is kagent refusing
+        // access: show the server's message, not "Page expired".
+        if (resp.status === 403 && why && why !== 'invalid CSRF token') addError(why);
+        else httpError(resp.status);
         return;
       }
+      streamed = true;
       var reader = resp.body.getReader(), dec = new TextDecoder(), feed = parser();
       for (;;) {
         var r = await reader.read();
@@ -706,10 +722,14 @@
       } else {
         follow = errored && mayRun;
       }
+      // A decision whose reply failed may not have reached kagent: reload so
+      // a still-pending card comes back instead of the decided badges.
+      if (body.decisions && (errored || !gotDone)) reload = true;
     } catch (e) {
       if (signal.aborted) addNotice(STOPPED);
       else addError("Couldn't reach the portal. Check your connection and try again.");
       follow = true;
+      if (body.decisions && streamed && !signal.aborted) reload = true;
     } finally {
       ctrl = null;
       if (locked) {

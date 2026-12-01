@@ -61,7 +61,7 @@ Run this inside the target network with the tool-approval image, then type up th
 | A5 | Repeat A1 and open the same conversation in a second tab as a second user. Approve in tab 1, then try to approve in tab 2 | Tab 1 succeeds. Tab 2 gets HTTP 409 (Network) and shows the notice "This request has already been decided or has changed. Reopen the conversation to see where it is." (or "This request is already being decided" if the two clicks overlap), then reloads the conversation. No second `hitl_decision` line is written | Pass/fail |
 | A6 | Switch to `approval-parent` and ask for the tool call | The card names the tool and the subagent (`approval-test`). Approve: the subagent runs the tool and the parent finishes. The log item has `subagent` set | Pass/fail |
 | A7 | Repeat A6, then Reject with a reason | On the Python runtime the rejection reaches the subagent and the parent finishes. Record what happens | Pass/fail, behaviour |
-| A8 | Ask `approval-parent` for something that makes it call `ask_user` and the tool in the same turn (for example: "ask me which namespace to use, then call the tool") | One card holds the question (choices or free text) and the approval together. Submit stays disabled until the question is answered and the approval is decided. The log line has `answered` of 1 or more and one item per approval | Pass/fail |
+| A8 | Ask `approval-parent` to call `ask_user` and the tool in one step (for example: "In a single step, call ask_user to ask which namespace to use and call `<harmless-tool>` at the same time") | One card holds the question (choices or free text) and the approval together. Submit stays disabled until the question is answered and the approval is decided. The log line has `answered` of 1 or more and one item per approval. If the question and the approval arrive on separate cards, the model split the step: retry, and record `no` if it never produces one card. A pass needs `yes` | Pass/fail, arrived on one card: yes/no |
 | A9 | Check one `hitl_decision` line from the log | Fields: `site`, `cluster`, `principal`, `context_id`, `task_id`, `items` (each with `key`, `name`, `subagent`, `decision`, `reason`), `answered`. Tool arguments and answer text are absent. A reason over 500 characters is cut to 500 | Pass/fail, line (redact if needed) |
 | A10 | Open a conversation paused in a shape the portal refuses (for example a subagent that itself delegates to another subagent, if you can arrange one) | The card is read-only: "This request can't be answered from the portal. Open it in kagent's UI." No decision can be sent | Pass/fail, or skipped |
 | A11 | Browse the chat, a card and a transcript with the Console open | No CSP violations or other console errors | Pass/fail, messages |
@@ -80,7 +80,7 @@ A4 pass
 A5 pass
 A6 pass
 A7 pass  behaviour=parent finished after rejection
-A8 pass  answered=1
+A8 pass  one-card=yes  answered=1
 A9 pass
 A10 skipped
 A11 pass

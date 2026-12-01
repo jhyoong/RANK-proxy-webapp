@@ -64,6 +64,7 @@ const (
 	ApprovalTrigger = "approve me"       // pauses on two direct tool approvals
 	SubagentTrigger = "approve subagent" // pauses on one subagent approval
 	MixedTrigger    = "ask and approve"  // pauses on ask_user plus one tool approval
+	NestedTrigger   = "approve nested"   // pauses on a nested subagent (read-only card)
 )
 
 // approvalPart is an adk_request_confirmation data part for a direct tool call.
@@ -92,6 +93,16 @@ var SubagentConfirmation = `{"kind":"data","metadata":{"kagent_type":"function_c
 	`"toolConfirmation":{"hint":"Subagent 'k8s_agent' requires approval.","confirmed":false,"payload":` +
 	`{"task_id":"st1","context_id":"sc1","subagent_name":"k8s_agent","hitl_parts":[` +
 	`{"name":"adk_request_confirmation","id":"inner_conf","originalFunctionCall":{"name":"scale","id":"in_1","args":{"replicas":0}}}]}}}}}`
+
+// NestedConfirmation is the status-message part of a step paused on a
+// subagent whose waiting call is itself an agent tool (a name with __NS__):
+// a nested subagent, which the portal shows read-only.
+var NestedConfirmation = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},` +
+	`"data":{"name":"adk_request_confirmation","id":"conf-nested","args":{` +
+	`"originalFunctionCall":{"name":"ops__NS__k8s_agent","id":"call_nested","args":{"request":"ask helm"}},` +
+	`"toolConfirmation":{"hint":"Subagent 'k8s_agent' requires approval.","confirmed":false,"payload":` +
+	`{"task_id":"st2","context_id":"sc2","subagent_name":"k8s_agent","hitl_parts":[` +
+	`{"name":"adk_request_confirmation","id":"inner_nested","originalFunctionCall":{"name":"k8s_agent__NS__helm_agent","id":"in_nested","args":{"request":"upgrade"}}}]}}}}}`
 
 // MixedConfirmations are the parts of a step paused on an ask_user question
 // and one tool approval.
@@ -357,6 +368,8 @@ func pauseParts(text string) string {
 		return SubagentConfirmation
 	case strings.Contains(t, MixedTrigger):
 		return MixedConfirmations
+	case strings.Contains(t, NestedTrigger):
+		return NestedConfirmation
 	case strings.Contains(t, ApprovalTrigger):
 		return ApprovalConfirmations
 	case strings.Contains(t, AskTrigger):

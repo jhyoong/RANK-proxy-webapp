@@ -29,12 +29,30 @@ const (
 	// maxQuestions caps the answer lists of one ask_user reply.
 	maxQuestions = 50
 	// maxItems caps the decisions in one request.
-	maxItems = 50
+	maxItems = a2a.MaxPauseItems
 	// maxReasonBytes caps one rejection reason.
 	maxReasonBytes = 1000
 	// maxLoggedReason caps a rejection reason in the audit log, in runes.
 	maxLoggedReason = 500
+	// maxKeyBytes is the longest decision key a2a.ValidTaskID accepts.
+	maxKeyBytes = 128
+	// maxEscape is the most bytes JSON may spend on one byte of a string
+	// (a \u00XX escape).
+	maxEscape = 6
 )
+
+// bodyLimit is the most bytes a chat request body may take: a message or
+// answers of limit bytes plus every rejection reason, all fully
+// JSON-escaped, each item's key twice (decision and reason), and 16 KiB of
+// room for the rest of the JSON.
+func bodyLimit(limit int) int64 {
+	text := limit + maxItems*maxReasonBytes
+	keys := maxItems * 2 * (maxKeyBytes + 16)
+	return int64(maxEscape*text + keys + 16<<10)
+}
+
+// forbiddenMsg answers a decision when kagent refuses the read-back.
+const forbiddenMsg = "You don't have kagent access on this cluster"
 
 // Copy for a decision refused before the reply starts.
 const (
@@ -171,8 +189,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := s.cfg.Chat.MaxMessageBytes
 	s.setBodyDeadline(w)
-	// Room for the JSON around a decision's answers, which may total limit.
-	r.Body = http.MaxBytesReader(w, r.Body, int64(limit)+16<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(limit))
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		var tooBig *http.MaxBytesError
@@ -238,7 +255,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "session expired", http.StatusUnauthorized)
 			return
 		case errors.Is(err, history.ErrForbidden):
-			http.Error(w, "forbidden", http.StatusForbidden)
+			http.Error(w, forbiddenMsg, http.StatusForbidden)
 			return
 		case err == nil, errors.Is(err, history.ErrNotFound), errors.Is(err, history.ErrNotPaused):
 			http.Error(w, staleMsg, http.StatusConflict)
@@ -271,6 +288,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 	expired := false
+	// Residual window: if the browser disconnects, Send returns and the
+	// deferred unclaimTask releases the task lock while kagent may still
+	// briefly report the task as input-required. A second decision in that
+	// window passes the read-back and reaches kagent; the likely outcome is a
+	// stray user turn, since kagent filters confirmations already responded to.
 	s.ch.Send(r.Context(), sess.Sites, row, sess.Principal, text, req.ContextID, resume, func(o chat.Out) {
 		if e, ok := o.Data.(chat.Error); ok && o.Type == "error" && e.Code == "expired" {
 			expired = true

@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -208,5 +209,36 @@ func TestPause_MixedDirectAndSubagent(t *testing.T) {
 	p := addAll(t, approvalPart, subagentPart)
 	if want := []string{"call_del", "in_1"}; !reflect.DeepEqual(p.Keys(), want) || p.Unsupported != "" {
 		t.Fatalf("got %v %q", p.Keys(), p.Unsupported)
+	}
+}
+
+func TestPause_InvalidKey(t *testing.T) {
+	p := addAll(t, strings.Replace(approvalPart, `"id":"call_del"`, `"id":"call del/x"`, 1))
+	if len(p.Items) != 1 || p.Unsupported != UnsupportedInvalidKey {
+		t.Fatalf("got %+v", p)
+	}
+	// Duplicate key takes precedence over invalid key.
+	bad := strings.Replace(approvalPart, `"id":"call_del"`, `"id":"call del"`, 1)
+	p = addAll(t, approvalPart, strings.Replace(approvalPart, `"id":"conf-del"`, `"id":"conf-2"`, 1), bad)
+	if p.Unsupported != UnsupportedDuplicateKey {
+		t.Fatalf("precedence: %q", p.Unsupported)
+	}
+}
+
+func TestPause_TooManyItems(t *testing.T) {
+	parts := make([]string, 0, 51)
+	for i := 0; i < 51; i++ {
+		parts = append(parts, strings.NewReplacer(`"id":"conf-del"`, fmt.Sprintf(`"id":"conf-%d"`, i), `"id":"call_del"`, fmt.Sprintf(`"id":"call_%d"`, i)).Replace(approvalPart))
+	}
+	if p := addAll(t, parts[:50]...); p.Unsupported != "" {
+		t.Fatalf("50 items: %q", p.Unsupported)
+	}
+	if p := addAll(t, parts...); len(p.Items) != 51 || p.Unsupported != UnsupportedTooManyItems {
+		t.Fatalf("51 items: %d %q", len(p.Items), p.Unsupported)
+	}
+	// Invalid key beats too many items.
+	bad := append([]string{strings.Replace(approvalPart, `"id":"call_del"`, `"id":"bad key"`, 1)}, parts...)
+	if p := addAll(t, bad...); p.Unsupported != UnsupportedInvalidKey {
+		t.Fatalf("precedence: %q", p.Unsupported)
 	}
 }

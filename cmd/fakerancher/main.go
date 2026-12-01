@@ -103,6 +103,7 @@ func main() {
 	log.Printf("chat: a message containing %q pauses on an ask_user question", ranchertest.AskTrigger)
 	log.Printf("chat: %q, %q or %q pause on tool approvals (two tools, one subagent, ask_user plus a tool)",
 		ranchertest.ApprovalTrigger, ranchertest.SubagentTrigger, ranchertest.MixedTrigger)
+	log.Printf("chat: %q pauses on a nested subagent (read-only card)", ranchertest.NestedTrigger)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

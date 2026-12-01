@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jhyoong/RANK-proxy-webapp/internal/a2a"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/rancher/ranchertest"
 )
 
@@ -476,5 +477,52 @@ func TestFake_MixedTriggerPrecedence(t *testing.T) {
 	}
 	if strings.Contains(last, "conf-scale") {
 		t.Fatalf("mixed has scale: %s", last)
+	}
+}
+
+func TestFake_NestedTrigger(t *testing.T) {
+	e := newChatEnv(t, &ranchertest.Fake{})
+	for _, tc := range []struct{ text, want string }{
+		{"x " + ranchertest.NestedTrigger, "conf-nested"},
+		{ranchertest.SubagentTrigger, "conf-sub"},
+		{ranchertest.ApprovalTrigger, "conf-scale"},
+	} {
+		resp, err := e.post(context.Background(), t, "NS-"+tc.want, tc.text, "message/stream")
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs := readEvents(t, resp)
+		last := evs[len(evs)-1]
+		if !strings.Contains(last, tc.want) {
+			t.Fatalf("%q: last lacks %s: %s", tc.text, tc.want, last)
+		}
+		if tc.want != "conf-nested" {
+			if strings.Contains(last, "conf-nested") {
+				t.Fatalf("%q paused nested: %s", tc.text, last)
+			}
+			continue
+		}
+		var ev struct {
+			Result struct {
+				Status struct {
+					Message struct {
+						Parts []struct {
+							Metadata map[string]json.RawMessage `json:"metadata"`
+							Data     json.RawMessage            `json:"data"`
+						} `json:"parts"`
+					} `json:"message"`
+				} `json:"status"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(last), &ev); err != nil {
+			t.Fatal(err)
+		}
+		p := &a2a.Pause{}
+		for _, part := range ev.Result.Status.Message.Parts {
+			p.AddPart(part.Metadata, part.Data)
+		}
+		if p.Unsupported != a2a.UnsupportedNested || len(p.Items) != 1 || !strings.Contains(p.Items[0].Name, "__NS__") {
+			t.Fatalf("pause %+v", p)
+		}
 	}
 }
