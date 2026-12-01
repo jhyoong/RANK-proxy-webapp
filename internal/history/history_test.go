@@ -252,7 +252,7 @@ func TestPaused_OK(t *testing.T) {
 }
 
 func TestPaused_NotLast(t *testing.T) {
-	e := pausedEnv(t, strings.Replace(pausedTasks, `"id":"t0","status":{"state":"completed"`, `"id":"t0","status":{"state":"input-required"`, 1))
+	e := pausedEnv(t, strings.Replace(pausedTasks, `"id":"t0","status":{"state":"completed","timestamp":"2026-11-20T11:00:00Z"},"history":[]}`, `"id":"t0","status":{"state":"input-required","timestamp":"2026-11-20T11:00:00Z","message":{"role":"agent","parts":[`+approvalPart+`]}},"history":[]}`, 1))
 	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t0"); !errors.Is(err, history.ErrNotPaused) {
 		t.Fatal(err)
 	}

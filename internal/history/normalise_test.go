@@ -375,3 +375,17 @@ func TestNormalise_ApprovedByAnswers(t *testing.T) {
 		t.Fatalf("%+v", it)
 	}
 }
+
+func TestNormalise_DecidedNoItemParts(t *testing.T) {
+	cred := `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
+"data":{"name":"adk_request_credential","id":"cred-1","args":{}}}`
+	malformed := strings.Replace(approvalPart, `"id":"conf-del"`, `"id":5`, 1)
+	for name, part := range map[string]string{"credential": cred, "malformed": malformed} {
+		tr := mustNormalise(t, decidedTask(`{"decision_type":"approve"}`, part))
+		for _, it := range tr.Turns[0].Items {
+			if it.Kind == "approval" || it.Kind == "ask" {
+				t.Fatalf("%s: %+v", name, it)
+			}
+		}
+	}
+}

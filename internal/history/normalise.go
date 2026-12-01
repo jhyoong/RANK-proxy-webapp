@@ -202,7 +202,7 @@ func normaliseTask(t task) Turn {
 			case "data":
 				// An undecided step is shown from the status message (see Normalise).
 				var cp a2a.Pause
-				if cp.AddPart(p.Metadata, p.Data) && !cp.Empty() && !asked[cp.Items[0].ConfID] {
+				if cp.AddPart(p.Metadata, p.Data) && len(cp.Items) > 0 && !asked[cp.Items[0].ConfID] {
 					if d := decisionAfter(t.History, i); d != nil {
 						asked[cp.Items[0].ConfID] = true
 						for _, pi := range cp.Items {
