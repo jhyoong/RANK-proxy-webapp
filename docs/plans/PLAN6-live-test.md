@@ -21,7 +21,7 @@ Run this inside the target network with the tool-approval image, then type up th
       systemMessage: When asked, call <harmless-tool> once. You may also use ask_user to ask a question first.
       modelConfig: <model-config>
       tools:
-        - type: MCPServer
+        - type: McpServer
           mcpServer:
             name: <tool-server>
             kind: Service
@@ -55,10 +55,10 @@ Run this inside the target network with the tool-approval image, then type up th
 | ID | Do this | Expected | Record |
 | --- | --- | --- | --- |
 | A1 | With `approval-test`, ask it to call `<harmless-tool>` | The reply stops and an approval card shows the tool name and its arguments, with Approve and Reject. The conversation shows as waiting, not failed | Pass/fail |
-| A2 | Click Approve | The card locks, the same task resumes, the tool runs and the agent finishes. One `event=hitl_decision` line with `decision=approve` | Pass/fail |
-| A3 | Repeat A1, then Reject with the reason `not now` | The agent finishes without running the tool and says it was rejected. The log line has `decision=reject` and `reason=not now` | Pass/fail |
+| A2 | Click Approve | The card locks, the same task resumes, the tool runs and the agent finishes. One `event=hitl_decision` line whose `items` entry has `decision` `approve` | Pass/fail |
+| A3 | Repeat A1, then Reject with the reason `not now` | The agent finishes without running the tool and says it was rejected. In the `hitl_decision` line, the `items` entry has `decision` `reject` and `reason` `not now` | Pass/fail |
 | A4 | Repeat A1, then reload the page and open `?c=<uuid>` before deciding | The card is rebuilt from history and can still be answered. Deciding works as in A2 | Pass/fail |
-| A5 | Repeat A1 and open the same conversation in a second tab as a second user. Approve in tab 1, then try to approve in tab 2 | Tab 1 succeeds. Tab 2 gets a stale or "already answered" message (HTTP 409 in Network) and no second `hitl_decision` line is written | Pass/fail |
+| A5 | Repeat A1 and open the same conversation in a second tab as a second user. Approve in tab 1, then try to approve in tab 2 | Tab 1 succeeds. Tab 2 gets HTTP 409 (Network) and shows the notice "This request has already been decided or has changed. Reopen the conversation to see where it is." (or "This request is already being decided" if the two clicks overlap), then reloads the conversation. No second `hitl_decision` line is written | Pass/fail |
 | A6 | Switch to `approval-parent` and ask for the tool call | The card names the tool and the subagent (`approval-test`). Approve: the subagent runs the tool and the parent finishes. The log item has `subagent` set | Pass/fail |
 | A7 | Repeat A6, then Reject with a reason | On the Python runtime the rejection reaches the subagent and the parent finishes. Record what happens | Pass/fail, behaviour |
 | A8 | Ask `approval-parent` for something that makes it call `ask_user` and the tool in the same turn (for example: "ask me which namespace to use, then call the tool") | One card holds the question (choices or free text) and the approval together. Submit stays disabled until the question is answered and the approval is decided. The log line has `answered` of 1 or more and one item per approval | Pass/fail |
