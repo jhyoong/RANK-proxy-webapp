@@ -103,7 +103,7 @@ func TestParseEvent_InputRequiredAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.State != "input-required" || !ev.Final || len(ev.Asks) != 1 || len(ev.Calls) != 0 || ev.Asks[0].ID != "adk-conf-1" {
+	if ev.State != "input-required" || !ev.Final || ev.Pause == nil || len(ev.Pause.Items) != 1 || len(ev.Calls) != 0 || ev.Pause.Items[0].ConfID != "adk-conf-1" {
 		t.Fatalf("ev = %+v", ev)
 	}
 }

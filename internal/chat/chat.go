@@ -18,7 +18,7 @@ import (
 )
 
 // Out is one event for the browser. Type is "progress", "tool",
-// "tool_result", "answer", "ask", "state", "error", "ping" or "done"; Data is nil for ping and otherwise the
+// "tool_result", "answer", "pause", "state", "error", "ping" or "done"; Data is nil for ping and otherwise the
 // matching struct below.
 type Out struct {
 	Type string
@@ -54,11 +54,11 @@ type Answer struct {
 	Text string `json:"text"`
 }
 
-// Ask is an ask_user request the agent paused on. The browser answers it by
-// sending a Resume with TaskID.
-type Ask struct {
+// Pause is a paused step: the tool approvals and questions the agent is
+// waiting on in TaskID.
+type Pause struct {
 	TaskID string `json:"task_id"`
-	a2a.Ask
+	a2a.Pause
 }
 
 // Resume answers the ask_user request paused in TaskID: one answer list per
@@ -128,7 +128,7 @@ type reply struct {
 	result     string
 	body       string // rancher_body for the log
 	errMsg     string
-	asked      map[string]bool // ask IDs already emitted
+	pause      *a2a.Pause // last pause seen
 }
 
 func (r *reply) fail(result, msg string) { r.result, r.errMsg = result, msg }
@@ -407,16 +407,9 @@ func (s *Service) event(contextID string, ev a2a.Event, r *reply, emit func(Out)
 		emit(Out{Type: "tool_result", Data: ToolResult{ID: rs.ID, Name: rs.Name, Result: text, IsError: isErr}})
 	}
 	// kagent may repeat the confirmation in a working update and the final
-	// input-required one: show each question set once.
-	for _, a := range ev.Asks {
-		if r.asked == nil {
-			r.asked = map[string]bool{}
-		}
-		if r.asked[a.ID] {
-			continue
-		}
-		r.asked[a.ID] = true
-		emit(Out{Type: "ask", Data: Ask{TaskID: r.taskID, Ask: a}})
+	// input-required one: keep the last and emit it once, at the end.
+	if ev.Pause != nil {
+		r.pause = ev.Pause
 	}
 	if ev.State != "" && ev.State != r.state {
 		r.state = ev.State
@@ -427,11 +420,12 @@ func (s *Service) event(contextID string, ev a2a.Event, r *reply, emit func(Out)
 	case ev.State == "failed" || ev.State == "rejected":
 		r.fail("failed", "The agent reported the task failed")
 		return true
-	case ev.Final && ev.State == "input-required" && len(r.asked) > 0:
-		r.result = "input-required" // the browser shows the question
+	case ev.Final && ev.State == "input-required" && r.pause != nil:
+		emit(Out{Type: "pause", Data: Pause{TaskID: r.taskID, Pause: *r.pause}})
+		r.result = "input-required" // the browser shows the pause
 		return true
 	case ev.Final && ev.State == "input-required":
-		r.fail("input-required", "The agent is asking for approval, which the portal doesn't support yet")
+		r.fail("input-required", "The agent is waiting on something the portal can't show. Open it in kagent's UI.")
 		return true
 	case ev.Final:
 		r.result = "completed"
