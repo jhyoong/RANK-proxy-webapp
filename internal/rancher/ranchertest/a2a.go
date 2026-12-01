@@ -58,29 +58,85 @@ const AskConfirmation = `{"kind":"data","metadata":{"kagent_type":"function_call
 	`{"question":"Which resources?","choices":["pods","deployments","services"],"multiple":true}]}},` +
 	`"toolConfirmation":{"hint":"Which namespace should I check?; Which resources?","confirmed":false,"payload":null}}}}`
 
+// Triggers that make the fake agent pause on tool approvals. They are checked
+// longest first, so MixedTrigger wins over AskTrigger.
+const (
+	ApprovalTrigger = "approve me"       // pauses on two direct tool approvals
+	SubagentTrigger = "approve subagent" // pauses on one subagent approval
+	MixedTrigger    = "ask and approve"  // pauses on ask_user plus one tool approval
+)
+
+// approvalPart is an adk_request_confirmation data part for a direct tool call.
+func approvalPart(confID, callID, tool, args string) string {
+	return `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},` +
+		`"data":{"name":"adk_request_confirmation","id":"` + confID + `","args":{` +
+		`"originalFunctionCall":{"name":"` + tool + `","id":"` + callID + `","args":` + args + `},` +
+		`"toolConfirmation":{"hint":"Tool '` + tool + `' requires approval before execution.","confirmed":false,"payload":null}}}}`
+}
+
+const deletePodApproval = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},` +
+	`"data":{"name":"adk_request_confirmation","id":"conf-del","args":{` +
+	`"originalFunctionCall":{"name":"delete_pod","id":"call_del","args":{"name":"web-1","namespace":"prod"}},` +
+	`"toolConfirmation":{"hint":"Tool 'delete_pod' requires approval before execution.","confirmed":false,"payload":null}}}}`
+
+// ApprovalConfirmations are the status-message parts of a step paused on two
+// direct tool approvals (delete_pod and scale_deployment).
+var ApprovalConfirmations = deletePodApproval + "," +
+	approvalPart("conf-scale", "call_scale", "scale_deployment", `{"name":"api","replicas":0}`)
+
+// SubagentConfirmation is the status-message part of a step paused on a
+// subagent's tool approval, carried in toolConfirmation.payload.
+var SubagentConfirmation = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},` +
+	`"data":{"name":"adk_request_confirmation","id":"conf-sub","args":{` +
+	`"originalFunctionCall":{"name":"ops__NS__k8s_agent","id":"call_sub","args":{"request":"scale it"}},` +
+	`"toolConfirmation":{"hint":"Subagent 'k8s_agent' requires approval.","confirmed":false,"payload":` +
+	`{"task_id":"st1","context_id":"sc1","subagent_name":"k8s_agent","hitl_parts":[` +
+	`{"name":"adk_request_confirmation","id":"inner_conf","originalFunctionCall":{"name":"scale","id":"in_1","args":{"replicas":0}}}]}}}}}`
+
+// MixedConfirmations are the parts of a step paused on an ask_user question
+// and one tool approval.
+var MixedConfirmations = AskConfirmation + "," + deletePodApproval
+
+func pauseUpd(final, state, parts string) string {
+	return `{"jsonrpc":"2.0","id":"1","result":{"kind":"status-update","taskId":"{{task}}","contextId":"c","final":` + final +
+		`,"status":{"state":"` + state + `","message":{"kind":"message","messageId":"m","role":"agent","parts":[` + parts + `]}}}}`
+}
+
+func pauseSubmitted() Step {
+	return Step{Delay: 20 * time.Millisecond, Data: `{"jsonrpc":"2.0","id":"1","result":{"kind":"status-update","taskId":"{{task}}","contextId":"c","final":false,` +
+		`"status":{"state":"submitted","message":{"kind":"message","messageId":"u","role":"user","parts":[{"kind":"text","text":"{{text}}"}]}}}}`}
+}
+
+// PauseChat returns the script of a turn that pauses for input: submitted,
+// working, then a final input-required status carrying parts (the JSON of one
+// or more comma-separated data parts). "{{task}}" is the task ID.
+func PauseChat(parts string) []Step {
+	const d = 20 * time.Millisecond
+	return []Step{
+		pauseSubmitted(),
+		{Delay: d, Data: pauseUpd("false", "working", `{"kind":"text","text":"I need your approval first."}`)},
+		{Delay: d, Data: pauseUpd("true", "input-required", parts)},
+	}
+}
+
 // AskChat returns the script of a turn that pauses on an ask_user question:
 // submitted, working, the ask_user call and its pending stub, then a final
 // input-required status carrying AskConfirmation. "{{task}}" is the task ID.
 func AskChat() []Step {
 	const d = 20 * time.Millisecond
-	upd := func(final, state, parts string) string {
-		return `{"jsonrpc":"2.0","id":"1","result":{"kind":"status-update","taskId":"{{task}}","contextId":"c","final":` + final +
-			`,"status":{"state":"` + state + `","message":{"kind":"message","messageId":"m","role":"agent","parts":[` + parts + `]}}}}`
-	}
 	return []Step{
-		{Delay: d, Data: `{"jsonrpc":"2.0","id":"1","result":{"kind":"status-update","taskId":"{{task}}","contextId":"c","final":false,` +
-			`"status":{"state":"submitted","message":{"kind":"message","messageId":"u","role":"user","parts":[{"kind":"text","text":"{{text}}"}]}}}}`},
-		{Delay: d, Data: upd("false", "working", `{"kind":"text","text":"I need a little more detail first."}`)},
-		{Delay: d, Data: upd("false", "working", `{"kind":"data","metadata":{"kagent_type":"function_call"},`+
+		pauseSubmitted(),
+		{Delay: d, Data: pauseUpd("false", "working", `{"kind":"text","text":"I need a little more detail first."}`)},
+		{Delay: d, Data: pauseUpd("false", "working", `{"kind":"data","metadata":{"kagent_type":"function_call"},`+
 			`"data":{"id":"call_ask","name":"ask_user","args":{"questions":[{"question":"Which namespace should I check?"}]}}}`)},
-		{Delay: d, Data: upd("false", "working", `{"kind":"data","metadata":{"kagent_type":"function_response"},`+
+		{Delay: d, Data: pauseUpd("false", "working", `{"kind":"data","metadata":{"kagent_type":"function_response"},`+
 			`"data":{"id":"call_ask","name":"ask_user","response":{"status":"pending","questions":[]}}}`)},
-		{Delay: d, Data: upd("true", "input-required", AskConfirmation)},
+		{Delay: d, Data: pauseUpd("true", "input-required", AskConfirmation)},
 	}
 }
 
-// ResumeChat returns the script of a resumed ask_user task: the decision
-// echo, the ask_user result, an answer quoting the answers ("{{text}}"), and
+// ResumeChat returns the script of a resumed paused task: the decision
+// ("{{decision}}" is its JSON) echo, the ask_user result, an answer quoting the answers ("{{text}}"), and
 // completed. "{{task}}" is the task ID.
 func ResumeChat() []Step {
 	const d = 20 * time.Millisecond
@@ -91,7 +147,7 @@ func ResumeChat() []Step {
 	return []Step{
 		{Delay: d, Data: `{"jsonrpc":"2.0","id":"1","result":{"kind":"status-update","taskId":"{{task}}","contextId":"c","final":false,` +
 			`"status":{"state":"working","message":{"kind":"message","messageId":"u","role":"user","parts":[` +
-			`{"kind":"data","data":{"decision_type":"approve"}},{"kind":"text","text":"Answered questions"}]}}}}`},
+			`{"kind":"data","data":{{decision}}},{"kind":"text","text":"{{display}}"}]}}}}`},
 		{Delay: d, Data: upd(`{"kind":"data","metadata":{"kagent_type":"function_response"},` +
 			`"data":{"id":"call_ask","name":"ask_user","response":{"result":"answered"}}}`)},
 		{Delay: d, Data: upd(`{"kind":"text","text":"Thanks, you chose {{text}}."}`)},
@@ -157,12 +213,13 @@ func (f *Fake) chat(w http.ResponseWriter, r *http.Request, cl *FakeCluster, use
 		http.Error(w, "forced", cl.ChatStatus)
 		return
 	}
-	ctxID, taskID, text, answers, ok := parseChat(body)
+	ctxID, taskID, text, decision, ok := parseChat(body)
 	if !ok {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	steps := cl.ChatSteps
+	decisionJSON, displayText := "null", ""
 	f.mu.Lock()
 	if f.chatTurns == nil {
 		f.chatTurns = map[string]int{}
@@ -173,12 +230,21 @@ func (f *Fake) chat(w http.ResponseWriter, r *http.Request, cl *FakeCluster, use
 	switch {
 	case taskID != "":
 		task = taskID
-		text = fmt.Sprint(answers)
+		display := text
+		displayText = display
+		text = decisionText(decision)
 		steps = ResumeChat()
-		resumeSession(cl, ctxID, taskID, answers)
-	case strings.Contains(strings.ToLower(text), AskTrigger):
-		steps = AskChat()
-		recordAsk(cl, agentID(agentNS, agentName), ctxID, task, text)
+		dj, _ := json.Marshal(decision)
+		decisionJSON = string(dj)
+		resumeSession(cl, ctxID, taskID, decision, display, text)
+	case pauseParts(text) != "":
+		parts := pauseParts(text)
+		if parts == AskConfirmation {
+			steps = AskChat()
+		} else {
+			steps = PauseChat(parts)
+		}
+		recordPause(cl, agentID(agentNS, agentName), ctxID, task, text, parts)
 	default:
 		recordSession(cl, agentID(agentNS, agentName), ctxID, text, turn)
 	}
@@ -207,7 +273,7 @@ func (f *Fake) chat(w http.ResponseWriter, r *http.Request, cl *FakeCluster, use
 		steps = DefaultChat()
 	}
 	esc, _ := json.Marshal(text)
-	rep := strings.NewReplacer("{{text}}", string(esc[1:len(esc)-1]), "{{turn}}", strconv.Itoa(turn), "{{task}}", task)
+	rep := strings.NewReplacer("{{text}}", string(esc[1:len(esc)-1]), "{{turn}}", strconv.Itoa(turn), "{{task}}", task, "{{decision}}", decisionJSON, "{{display}}", displayText)
 	for _, s := range steps {
 		if s.Delay > 0 {
 			select {
@@ -231,9 +297,10 @@ func (f *Fake) chat(w http.ResponseWriter, r *http.Request, cl *FakeCluster, use
 }
 
 // parseChat validates the A2A body. A plain message has a single text part.
-// A HITL resume (kagent's ask_user answer) has a taskId, a decision data part
-// and a text part; it returns the answers (nil for a reject, i.e. skip).
-func parseChat(body map[string]any) (ctxID, taskID, text string, answers [][]string, ok bool) {
+// A HITL resume has a taskId, a decision data part and a text part; it returns
+// the decision data map verbatim. The decision is one of approve (with
+// ask_user_answers), batch (with a decisions object) or reject.
+func parseChat(body map[string]any) (ctxID, taskID, text string, decision map[string]any, ok bool) {
 	if body["method"] != "message/stream" {
 		return
 	}
@@ -251,21 +318,23 @@ func parseChat(body map[string]any) (ctxID, taskID, text string, answers [][]str
 		}
 		d, _ := parts[0].(map[string]any)
 		data, _ := d["data"].(map[string]any)
-		list, isList := data["ask_user_answers"].([]any)
-		skip := data["decision_type"] == "reject"
-		if d["kind"] != "data" || !(skip || data["decision_type"] == "approve" && isList) {
+		if d["kind"] != "data" {
 			return "", "", "", nil, false
 		}
-		for _, a := range list {
-			m, _ := a.(map[string]any)
-			vals, _ := m["answer"].([]any)
-			var ss []string
-			for _, v := range vals {
-				s, _ := v.(string)
-				ss = append(ss, s)
+		switch data["decision_type"] {
+		case "approve":
+			if _, isList := data["ask_user_answers"].([]any); !isList {
+				return "", "", "", nil, false
 			}
-			answers = append(answers, ss)
+		case "batch":
+			if _, isMap := data["decisions"].(map[string]any); !isMap {
+				return "", "", "", nil, false
+			}
+		case "reject":
+		default:
+			return "", "", "", nil, false
 		}
+		decision = data
 		parts = parts[1:]
 	}
 	if len(parts) != 1 {
@@ -277,6 +346,44 @@ func parseChat(body map[string]any) (ctxID, taskID, text string, answers [][]str
 	}
 	text, ok = p["text"].(string)
 	return
+}
+
+// pauseParts returns the status-message parts the fake agent pauses on for a
+// user message, or "" if it does not pause. Triggers are checked longest first.
+func pauseParts(text string) string {
+	t := strings.ToLower(text)
+	switch {
+	case strings.Contains(t, SubagentTrigger):
+		return SubagentConfirmation
+	case strings.Contains(t, MixedTrigger):
+		return MixedConfirmations
+	case strings.Contains(t, ApprovalTrigger):
+		return ApprovalConfirmations
+	case strings.Contains(t, AskTrigger):
+		return AskConfirmation
+	}
+	return ""
+}
+
+// decisionText is what the resumed agent's reply quotes: the ask_user answers
+// when there are any, otherwise the decision itself.
+func decisionText(decision map[string]any) string {
+	if list, ok := decision["ask_user_answers"].([]any); ok {
+		answers := make([][]string, 0, len(list))
+		for _, a := range list {
+			m, _ := a.(map[string]any)
+			vals, _ := m["answer"].([]any)
+			var ss []string
+			for _, v := range vals {
+				s, _ := v.(string)
+				ss = append(ss, s)
+			}
+			answers = append(answers, ss)
+		}
+		return fmt.Sprint(answers)
+	}
+	b, _ := json.Marshal(decision)
+	return string(b)
 }
 
 // agentID is kagent's session agent_id for an agent: "<ns>__NS__<name>" with
@@ -335,28 +442,28 @@ func appendTask(cl *FakeCluster, agent, ctxID, text string, task map[string]any,
 	cl.Sessions = append(cl.Sessions, FakeSession{ID: ctxID, Name: name, AgentID: agent, Updated: now, TasksJSON: string(b)})
 }
 
-// recordAsk stores an AskChat turn as an input-required task, as kagent does:
-// the confirmation is in the status message, not yet in the history. Caller
-// holds f.mu.
-func recordAsk(cl *FakeCluster, agent, ctxID, taskID, text string) {
+// recordPause stores a paused turn as an input-required task, as kagent does:
+// the confirmation parts (comma-separated JSON data parts) are in the status
+// message, not yet in the history. Caller holds f.mu.
+func recordPause(cl *FakeCluster, agent, ctxID, taskID, text, parts string) {
 	now := time.Now().UTC()
-	var conf any
-	_ = json.Unmarshal([]byte(AskConfirmation), &conf)
+	var conf []any
+	_ = json.Unmarshal([]byte("["+parts+"]"), &conf)
 	userMsg := map[string]any{"kind": "message", "role": "user", "messageId": "u-" + taskID,
 		"parts": []any{map[string]any{"kind": "text", "text": text}}}
 	task := map[string]any{
 		"id": taskID, "contextId": ctxID, "kind": "task",
 		"status": map[string]any{"state": "input-required", "timestamp": now.Format(time.RFC3339Nano),
-			"message": map[string]any{"kind": "message", "role": "agent", "messageId": "conf-" + taskID, "parts": []any{conf}}},
+			"message": map[string]any{"kind": "message", "role": "agent", "messageId": "conf-" + taskID, "parts": conf}},
 		"history": []any{userMsg, userMsg},
 	}
 	appendTask(cl, agent, ctxID, text, task, now)
 }
 
 // resumeSession completes the input-required task taskID with the user's
-// answers: the confirmation moves to the history, followed by the decision
+// decision: the confirmation moves to the history, followed by the decision
 // and the reply. Caller holds f.mu.
-func resumeSession(cl *FakeCluster, ctxID, taskID string, answers [][]string) {
+func resumeSession(cl *FakeCluster, ctxID, taskID string, decision map[string]any, display, reply string) {
 	now := time.Now().UTC()
 	for i := range cl.Sessions {
 		s := &cl.Sessions[i]
@@ -374,20 +481,12 @@ func resumeSession(cl *FakeCluster, ctxID, taskID string, answers [][]string) {
 			if m := st["message"]; m != nil {
 				hist = append(hist, m)
 			}
-			decision := map[string]any{"decision_type": "reject"}
-			if answers != nil {
-				list := make([]any, len(answers))
-				for j, a := range answers {
-					list[j] = map[string]any{"answer": a}
-				}
-				decision = map[string]any{"decision_type": "approve", "ask_user_answers": list}
-			}
 			hist = append(hist,
 				map[string]any{"kind": "message", "role": "user", "messageId": "d-" + taskID, "parts": []any{
 					map[string]any{"kind": "data", "data": decision},
-					map[string]any{"kind": "text", "text": "Answered questions"}}},
+					map[string]any{"kind": "text", "text": display}}},
 				map[string]any{"kind": "message", "role": "agent", "messageId": "r-" + taskID, "parts": []any{
-					map[string]any{"kind": "text", "text": fmt.Sprintf("Thanks, you chose %v.", answers)}}})
+					map[string]any{"kind": "text", "text": "Thanks, you chose " + reply + "."}}})
 			t["history"] = hist
 			t["status"] = map[string]any{"state": "completed", "timestamp": now.Format(time.RFC3339Nano)}
 		}
