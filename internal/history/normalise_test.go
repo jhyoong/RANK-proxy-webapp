@@ -129,10 +129,10 @@ func TestNormalise_StaleEarlierTask(t *testing.T) {
 	}
 }
 
-func TestNormalise_InputRequired(t *testing.T) {
+func TestNormalise_InputRequiredNothingParseable(t *testing.T) {
 	tr := mustNormalise(t, docTask("input-required", doneTS))
 	if it := lastItem(tr.Turns[0]); it.Kind != "notice" ||
-		it.Text != "The agent asked for approval, which the portal doesn't support yet." {
+		it.Text != "The agent is waiting on something the portal can't show. Open it in kagent's UI." || tr.Pending != nil {
 		t.Fatalf("%+v", it)
 	}
 }
@@ -217,11 +217,12 @@ func askTask(answered bool) string {
 
 func TestNormalise_PendingAsk(t *testing.T) {
 	tr := mustNormalise(t, askTask(false))
-	if tr.Running || tr.Pending == nil {
+	if tr.Running || tr.Pending == nil || len(tr.Pending.Items) != 1 {
 		t.Fatalf("%+v", tr)
 	}
 	p := tr.Pending
-	if p.TaskID != "T1" || p.ID != "adk-conf-1" || len(p.Questions) != 2 || p.Questions[0].Choices[1] != "prod" {
+	q := p.Items[0]
+	if p.TaskID != "T1" || q.ConfID != "adk-conf-1" || len(q.Questions) != 2 || q.Questions[0].Choices[1] != "prod" {
 		t.Fatalf("pending %+v", p)
 	}
 	tu := tr.Turns[0]
@@ -234,7 +235,7 @@ func TestNormalise_PendingAsk(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(tr)
-	if !strings.Contains(string(b), `"pending":{"task_id":"T1","id":"adk-conf-1","questions":[`) {
+	if !strings.Contains(string(b), `"pending":{"task_id":"T1","items":[{"key":"call_ask","conf_id":"adk-conf-1","kind":"questions"`) {
 		t.Fatalf("json %s", b)
 	}
 }
@@ -260,12 +261,12 @@ func TestNormalise_AnsweredAsk(t *testing.T) {
 	}
 }
 
-func TestNormalise_UnansweredEarlierAsk(t *testing.T) {
+func TestNormalise_UnansweredEarlierStep(t *testing.T) {
 	tr := mustNormalise(t, askTask(false), docTask("completed", doneTS))
 	if tr.Pending != nil {
 		t.Fatalf("pending %+v", tr.Pending)
 	}
-	if it := lastItem(tr.Turns[0]); it.Kind != "notice" || it.Text != "This question wasn't answered." {
+	if it := lastItem(tr.Turns[0]); it.Kind != "notice" || it.Text != "This request wasn't answered." {
 		t.Fatalf("%+v", it)
 	}
 }
@@ -275,6 +276,102 @@ func TestNormalise_SkippedAsk(t *testing.T) {
 	   "ask_user_answers":[{"answer":["prod"]},{"answer":["because"]}]`, `"decision_type":"reject","rejection_reason":"skipped"`, 1)
 	it := mustNormalise(t, task).Turns[0].Items[1]
 	if it.Kind != "ask" || !it.Skipped || it.Answers != nil {
+		t.Fatalf("%+v", it)
+	}
+}
+
+const approvalPart = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
+"data":{"name":"adk_request_confirmation","id":"conf-del","args":{
+ "originalFunctionCall":{"name":"delete_pod","id":"call_del","args":{"name":"web-1","namespace":"prod"}},
+ "toolConfirmation":{"confirmed":false,"payload":null}}}}`
+
+const askPart = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
+"data":{"name":"adk_request_confirmation","id":"adk-conf-1","args":{
+ "originalFunctionCall":{"name":"ask_user","id":"call_ask","args":{"questions":[
+  {"question":"Which env?","choices":["dev","prod"]}]}},
+ "toolConfirmation":{"confirmed":false}}}}`
+
+const nestedPart = `{"kind":"data","metadata":{"kagent_type":"function_call","kagent_is_long_running":true},
+"data":{"name":"adk_request_confirmation","id":"conf-sub","args":{
+ "originalFunctionCall":{"name":"ops__NS__k8s_agent","id":"call_outer","args":{}},
+ "toolConfirmation":{"confirmed":false,"payload":{"subagent_name":"k8s_agent","hitl_parts":[
+   {"originalFunctionCall":{"name":"a__NS__b","id":"in_1","args":{}}}]}}}}}`
+
+// pausedTask is a task paused on the given confirmation parts.
+func pausedTask(parts ...string) string {
+	return `{"id":"t1","contextId":"s1","kind":"task","status":{"state":"input-required","timestamp":"` + doneTS + `",
+	 "message":{"role":"agent","messageId":"c1","parts":[` + strings.Join(parts, ",") + `]}},
+	 "history":[{"role":"user","messageId":"u1","parts":[{"kind":"text","text":"go"}]}]}`
+}
+
+// decidedTask has the confirmations twice (as Python records them), then the
+// user's decision data part.
+func decidedTask(decision string, parts ...string) string {
+	conf := strings.Join(parts, ",")
+	return `{"id":"t1","contextId":"s1","kind":"task","status":{"state":"completed","timestamp":"` + doneTS + `"},
+	 "history":[{"role":"user","messageId":"u1","parts":[{"kind":"text","text":"go"}]},
+	  {"role":"agent","messageId":"c1","parts":[` + conf + `]},
+	  {"role":"agent","messageId":"c2","parts":[` + conf + `]},
+	  {"role":"user","messageId":"d1","parts":[{"kind":"data","data":` + decision + `},{"kind":"text","text":"Decided"}]}]}`
+}
+
+func TestNormalise_PendingApproval(t *testing.T) {
+	tr := mustNormalise(t, pausedTask(approvalPart))
+	if tr.Pending == nil || tr.Pending.TaskID != "t1" || len(tr.Pending.Items) != 1 || tr.Pending.Items[0].Key != "call_del" {
+		t.Fatalf("%+v", tr.Pending)
+	}
+	if n := len(tr.Turns[0].Items); n != 0 {
+		t.Fatalf("items %+v", tr.Turns[0].Items)
+	}
+}
+
+func TestNormalise_PendingMixed(t *testing.T) {
+	tr := mustNormalise(t, pausedTask(askPart, approvalPart))
+	if tr.Pending == nil || len(tr.Pending.Items) != 2 ||
+		tr.Pending.Items[0].Key != "call_ask" || tr.Pending.Items[1].Key != "call_del" {
+		t.Fatalf("%+v", tr.Pending)
+	}
+}
+
+func TestNormalise_PendingUnsupported(t *testing.T) {
+	tr := mustNormalise(t, pausedTask(nestedPart))
+	if tr.Pending == nil || tr.Pending.Unsupported != "nested-subagent" {
+		t.Fatalf("%+v", tr.Pending)
+	}
+}
+
+func TestNormalise_PendingLargeArgs(t *testing.T) {
+	big := strings.Repeat("x", 200<<10)
+	part := strings.Replace(approvalPart, `"web-1"`, `"`+big+`"`, 1)
+	tr := mustNormalise(t, pausedTask(part))
+	if tr.Pending == nil || !strings.Contains(tr.Pending.Items[0].Args, big) {
+		t.Fatal("args truncated")
+	}
+}
+
+func TestNormalise_DecidedApproval(t *testing.T) {
+	tr := mustNormalise(t, decidedTask(`{"decision_type":"batch","decisions":{"call_del":"reject"},"rejection_reasons":{"call_del":"prod"}}`, approvalPart))
+	items := tr.Turns[0].Items
+	if len(items) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	it := items[0]
+	if it.Kind != "approval" || it.Name != "delete_pod" || it.Approved || it.Reason != "prod" ||
+		!strings.Contains(it.Args, `"namespace": "prod"`) {
+		t.Fatalf("%+v", it)
+	}
+}
+
+func TestNormalise_ApprovedByAnswers(t *testing.T) {
+	tr := mustNormalise(t, decidedTask(`{"decision_type":"approve","ask_user_answers":[{"answer":["prod"]}]}`, askPart, approvalPart))
+	items := tr.Turns[0].Items
+	if len(items) != 2 {
+		t.Fatalf("items %+v", items)
+	}
+	if it := items[0]; it.Kind != "ask" || it.Skipped || !reflect.DeepEqual(it.Answers, [][]string{{"prod"}}) {
+		t.Fatalf("%+v", it)
+	}
+	if it := items[1]; it.Kind != "approval" || !it.Approved || it.Reason != "" {
 		t.Fatalf("%+v", it)
 	}
 }

@@ -23,6 +23,10 @@ var (
 	ErrNotFound  = errors.New("history: not found")
 	ErrExpired   = errors.New("history: expired")
 	ErrForbidden = errors.New("history: forbidden")
+
+	// ErrNotPaused means the task isn't the conversation's last, or isn't
+	// waiting for a decision.
+	ErrNotPaused = errors.New("history: task is not waiting for a decision")
 )
 
 const (
@@ -217,26 +221,61 @@ func capRunes(s string, n int) string {
 	return s
 }
 
-// Transcript returns conversation id, which must be one List returns.
-func (s *Service) Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) (Transcript, error) {
+// fetchTasks returns the tasks JSON of conversation id, which must be one
+// List returns. It does not check who owns the conversation (spec 6.3 step 3).
+func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) ([]byte, error) {
 	list, _, err := s.list(ctx, sites, row)
 	if err != nil {
-		return Transcript{}, err
+		return nil, err
 	}
 	found := false
 	for _, cv := range list {
 		found = found || cv.ID == id
 	}
 	if !found || id == "" {
-		return Transcript{}, ErrNotFound
+		return nil, ErrNotFound
 	}
 	c, bearer, err := s.client(sites, row)
 	if err != nil {
-		return Transcript{}, err
+		return nil, err
 	}
 	data, err := s.get(ctx, c, bearer, s.base(row)+url.PathEscape(id)+"/tasks", maxTasksBody)
 	if err != nil {
-		return Transcript{}, mapErr(err, true)
+		return nil, mapErr(err, true)
+	}
+	return data, nil
+}
+
+// Transcript returns conversation id, which must be one List returns.
+func (s *Service) Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) (Transcript, error) {
+	data, err := s.fetchTasks(ctx, sites, row, id)
+	if err != nil {
+		return Transcript{}, err
 	}
 	return Normalise(data, s.now(), s.maxDuration)
+}
+
+// Paused re-reads what taskID is waiting on, from kagent. taskID must be the
+// conversation's last task and be input-required, else ErrNotPaused.
+func (s *Service) Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, contextID, taskID string) (*a2a.Pause, error) {
+	data, err := s.fetchTasks(ctx, sites, row, contextID)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []task
+	if err := json.Unmarshal(data, &tasks); err != nil {
+		return nil, fmt.Errorf("history: decode tasks: %w", err)
+	}
+	if len(tasks) == 0 {
+		return nil, ErrNotPaused
+	}
+	t := tasks[len(tasks)-1]
+	if t.ID != taskID || t.Status.State != "input-required" {
+		return nil, ErrNotPaused
+	}
+	p := pausedStep(t)
+	if p == nil {
+		return nil, ErrNotPaused
+	}
+	return p, nil
 }

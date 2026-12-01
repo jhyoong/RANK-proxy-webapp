@@ -12,13 +12,14 @@ import (
 
 const (
 	noticeUnfinished = "This reply didn't finish."
-	noticeApproval   = "The agent asked for approval, which the portal doesn't support yet."
-	noticeUnanswered = "This question wasn't answered."
+	noticeUnanswered = "This request wasn't answered."
+	noticeCantShow   = "The agent is waiting on something the portal can't show. Open it in kagent's UI."
 )
 
-// Item is one step of an agent reply: "text", "tool", "notice" or "ask" (an
+// Item is one step of an agent reply: "text", "tool", "notice", "ask" (an
 // ask_user question set the user answered, with Answers in question order, or
-// Skipped).
+// Skipped) or "approval" (a tool the user approved or rejected; Name, Args and
+// Subagent describe the call, Reason is the rejection reason).
 type Item struct {
 	Kind    string `json:"kind"`
 	Text    string `json:"text,omitempty"`
@@ -33,13 +34,15 @@ type Item struct {
 	Answers   [][]string     `json:"answers,omitempty"`
 	Skipped   bool           `json:"skipped,omitempty"`
 	Subagent  string         `json:"subagent,omitempty"`
+	Approved  bool           `json:"approved,omitempty"`
+	Reason    string         `json:"reason,omitempty"`
 }
 
-// Pending is the ask_user question the conversation's last task is paused
-// on. The browser answers it by resuming TaskID.
+// Pending is what the conversation's last task is paused on (tool approvals
+// and questions). The browser decides it by resuming TaskID.
 type Pending struct {
 	TaskID string `json:"task_id"`
-	a2a.Ask
+	a2a.Pause
 }
 
 // Turn is one user message and the agent's reply.
@@ -111,13 +114,13 @@ func Normalise(tasksJSON []byte, now time.Time, maxDuration time.Duration) (Tran
 		case unfinished(t.Status.State):
 			tu.Items = append(tu.Items, Item{Kind: "notice", Text: noticeUnfinished})
 		case t.Status.State == "input-required":
-			switch ask := pendingAsk(t); {
-			case ask != nil && last:
-				tr.Pending = &Pending{TaskID: t.ID, Ask: *ask}
-			case ask != nil:
-				tu.Items = append(tu.Items, Item{Kind: "notice", Text: noticeUnanswered})
+			switch p := pausedStep(t); {
+			case last && p != nil:
+				tr.Pending = &Pending{TaskID: t.ID, Pause: *p}
+			case last:
+				tu.Items = append(tu.Items, Item{Kind: "notice", Text: noticeCantShow})
 			default:
-				tu.Items = append(tu.Items, Item{Kind: "notice", Text: noticeApproval})
+				tu.Items = append(tu.Items, Item{Kind: "notice", Text: noticeUnanswered})
 			}
 		}
 		tr.Turns = append(tr.Turns, tu)
@@ -125,20 +128,22 @@ func Normalise(tasksJSON []byte, now time.Time, maxDuration time.Duration) (Tran
 	return tr, nil
 }
 
-// pendingAsk returns the ask_user question in an input-required task's status
-// message, or nil if it is paused on something else (a tool approval).
-func pendingAsk(t task) *a2a.Ask {
+// pausedStep returns what an input-required task's status message waits on,
+// or nil if it holds no confirmation parts.
+func pausedStep(t task) *a2a.Pause {
 	if t.Status.Message == nil {
 		return nil
 	}
-	for _, p := range t.Status.Message.Parts {
-		if p.Kind == "data" {
-			if a := a2a.ParseAsk(p.Metadata, p.Data); a != nil {
-				return a
-			}
+	p := &a2a.Pause{}
+	for _, pt := range t.Status.Message.Parts {
+		if pt.Kind == "data" {
+			p.AddPart(pt.Metadata, pt.Data)
 		}
 	}
-	return nil
+	if p.Empty() {
+		return nil
+	}
+	return p
 }
 
 // decisionAfter returns the first user decision after history[i], as
@@ -195,12 +200,14 @@ func normaliseTask(t task) Turn {
 					hasText = true
 				}
 			case "data":
-				// An unanswered question is shown from the status message (see Normalise).
-				if a := a2a.ParseAsk(p.Metadata, p.Data); a != nil && !asked[a.ID] {
+				// An undecided step is shown from the status message (see Normalise).
+				var cp a2a.Pause
+				if cp.AddPart(p.Metadata, p.Data) && !cp.Empty() && !asked[cp.Items[0].ConfID] {
 					if d := decisionAfter(t.History, i); d != nil {
-						asked[a.ID] = true
-						tu.Items = append(tu.Items, Item{Kind: "ask", Questions: a.Questions, Answers: d.Answers,
-							Skipped: d.Type == "reject", Subagent: a.Subagent})
+						asked[cp.Items[0].ConfID] = true
+						for _, pi := range cp.Items {
+							addDecided(&tu, pi, d)
+						}
 					}
 				}
 				call, res := a2a.ParseDataPart(p.Metadata, p.Data)
@@ -228,6 +235,21 @@ func normaliseTask(t task) Turn {
 		}
 	}
 	return tu
+}
+
+// addDecided appends the item for one decided pause entry.
+func addDecided(tu *Turn, pi a2a.PauseItem, d *a2a.Decision) {
+	approved, reason := d.Outcome(pi.Key)
+	if pi.Kind == a2a.ItemQuestions {
+		it := Item{Kind: "ask", Questions: pi.Questions, Subagent: pi.Subagent, Skipped: !approved}
+		if approved {
+			it.Answers = d.Answers
+		}
+		tu.Items = append(tu.Items, it)
+		return
+	}
+	tu.Items = append(tu.Items, Item{Kind: "approval", Name: pi.Name, Args: pi.Args, Subagent: pi.Subagent,
+		Approved: approved, Reason: reason})
 }
 
 // addResult fills the tool item with the result's ID, or appends a tool item
