@@ -1,0 +1,347 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1690 1090" width="1690" height="1090" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>RANK proxy webapp: architecture (target design)</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .t  { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .st { font-size: 13px; fill: #475569; }
+      .h  { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .h2 { font-size: 12px; font-weight: 700; fill: #0f172a; }
+      .d  { font-size: 10.5px; fill: #334155; }
+      .s  { font-size: 10px; fill: #64748b; }
+      .m  { font-size: 9.6px; fill: #0f172a; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; }
+      .lg { font-size: 12px; fill: #1e293b; }
+      .lgb{ font-size: 12px; font-weight: 700; fill: #0f172a; }
+      .bt { font-size: 10px; font-weight: 700; fill: #ffffff; }
+      .box  { fill: #ffffff; stroke: #64748b; stroke-width: 1.2; }
+      .zone { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.2; stroke-dasharray: 6 4; }
+      .pod  { fill: #eef2ff; stroke: #4f46e5; stroke-width: 1.5; }
+      .pkg  { fill: #ffffff; stroke: #6366f1; stroke-width: 1.1; }
+      .ext  { fill: #f1f5f9; stroke: #475569; stroke-width: 1.3; }
+      .site { fill: #ecfeff; stroke: #0e7490; stroke-width: 1.4; }
+      .ds   { fill: #f0fdf4; stroke: #15803d; stroke-width: 1.4; }
+      .dsi  { fill: #ffffff; stroke: #15803d; stroke-width: 1.1; }
+      .ad   { fill: #fefce8; stroke: #a16207; stroke-width: 1.3; }
+      .ln   { stroke: #334155; stroke-width: 1.5; fill: none; }
+      .dep  { stroke: #64748b; stroke-width: 1.2; fill: none; }
+      .dash { stroke: #a16207; stroke-width: 1.2; fill: none; stroke-dasharray: 4 3; }
+    </style>
+  </defs>
+
+  <rect width="1690" height="1090" fill="#ffffff"/>
+
+  <!-- Title -->
+  <text x="30" y="38" class="t">RANK proxy webapp — architecture (target design)</text>
+  <text x="30" y="62" class="st">Core rule: the portal never connects to a downstream cluster directly. Every call goes through the Rancher site that manages the cluster, with the logged-in user's own token.</text>
+
+  <!-- ============ Browser ============ -->
+  <rect x="30" y="150" width="190" height="180" rx="8" class="ext"/>
+  <text x="125" y="174" class="h" text-anchor="middle">User's browser</text>
+  <text x="125" y="192" class="s" text-anchor="middle">logs in with AD admin account</text>
+  <text x="42" y="216" class="d">• HTML pages + /static/chat.js</text>
+  <text x="42" y="234" class="d">• Opaque session cookie</text>
+  <text x="52" y="250" class="s">HttpOnly · Secure · SameSite=Strict</text>
+  <text x="42" y="270" class="d">• CSRF token on every POST</text>
+  <text x="42" y="290" class="d">• Agent text set via textContent</text>
+  <text x="42" y="314" class="d" font-weight="700">• Never sees a Rancher token</text>
+
+  <!-- ============ Portal hosting cluster ============ -->
+  <rect x="250" y="85" width="760" height="680" rx="10" class="zone"/>
+  <text x="264" y="105" class="h2">Portal hosting cluster (Kubernetes)</text>
+
+  <!-- Ingress -->
+  <rect x="270" y="150" width="112" height="180" rx="6" class="box"/>
+  <text x="326" y="174" class="h2" text-anchor="middle">Ingress</text>
+  <text x="326" y="198" class="d" text-anchor="middle">TLS (HTTPS only)</text>
+  <text x="326" y="218" class="d" text-anchor="middle">response</text>
+  <text x="326" y="232" class="d" text-anchor="middle">buffering off</text>
+  <text x="326" y="252" class="d" text-anchor="middle">long read</text>
+  <text x="326" y="266" class="d" text-anchor="middle">timeout for</text>
+  <text x="326" y="280" class="d" text-anchor="middle">chat streams</text>
+
+  <!-- ConfigMap -->
+  <rect x="270" y="415" width="112" height="110" rx="6" class="box"/>
+  <text x="326" y="438" class="h2" text-anchor="middle">ConfigMap</text>
+  <text x="326" y="458" class="d" text-anchor="middle">config.yaml +</text>
+  <text x="326" y="472" class="d" text-anchor="middle">CA bundle per</text>
+  <text x="326" y="486" class="d" text-anchor="middle">site, mounted</text>
+  <text x="326" y="500" class="d" text-anchor="middle">read-only</text>
+  <text x="326" y="516" class="s" text-anchor="middle">(no Secret needed)</text>
+
+  <text x="264" y="752" class="s">NetworkPolicy: egress only to the 3 Rancher sites (443) and DNS.  Portal pod holds no Rancher or cluster credentials of its own.</text>
+
+  <!-- Portal pod -->
+  <rect x="405" y="115" width="585" height="610" rx="8" class="pod"/>
+  <text x="420" y="137" class="h2">Portal pod ×1 — one Go binary</text>
+  <text x="612" y="137" class="s">(distroless, non-root, read-only root FS)</text>
+
+  <!-- web -->
+  <rect x="425" y="152" width="542" height="95" rx="5" class="pkg"/>
+  <text x="437" y="172" class="h2">web</text>
+  <text x="437" y="190" class="m">/  /login  /logout  /home  /clusters/refresh  /clusters/{site}/{id}</text>
+  <text x="437" y="204" class="m">/clusters/{site}/{id}/chat  …/conversations/{cid}  /feedback  /healthz</text>
+  <text x="437" y="222" class="d">chat POST → streamed events back to the browser (SSE relay) · feedback → audit log only</text>
+  <text x="437" y="238" class="d">CSRF check · strict CSP (script-src 'self') · security headers · per-cluster Rancher dashboard link</text>
+
+  <!-- auth -->
+  <rect x="425" y="275" width="128" height="95" rx="5" class="pkg"/>
+  <text x="437" y="295" class="h2">auth</text>
+  <text x="437" y="315" class="d">login/logout per site</text>
+  <text x="437" y="332" class="d">site 1, then 2 + 3</text>
+  <text x="437" y="349" class="d">both token shapes</text>
+  <text x="437" y="363" class="s">v3 + ext.cattle.io/v1</text>
+
+  <!-- clusters -->
+  <rect x="563" y="275" width="128" height="95" rx="5" class="pkg"/>
+  <text x="575" y="295" class="h2">clusters</text>
+  <text x="575" y="315" class="d">merged from all sites</text>
+  <text x="575" y="332" class="d">cached per session</text>
+  <text x="575" y="349" class="d">SSAR kagent check</text>
+  <text x="575" y="363" class="d">+ agent card fetch</text>
+
+  <!-- chat -->
+  <rect x="701" y="275" width="128" height="95" rx="5" class="pkg"/>
+  <text x="713" y="295" class="h2">chat</text>
+  <text x="713" y="315" class="d">one reply per message</text>
+  <text x="713" y="332" class="d">total + silence caps</text>
+  <text x="713" y="349" class="d">ask_user answers</text>
+  <text x="713" y="363" class="d">audit log, no content</text>
+
+  <!-- history -->
+  <rect x="839" y="275" width="128" height="95" rx="5" class="pkg"/>
+  <text x="851" y="295" class="h2">history</text>
+  <text x="851" y="315" class="d">past conversations</text>
+  <text x="851" y="332" class="d">list + transcript</text>
+  <text x="851" y="349" class="d">kagent sessions API</text>
+  <text x="851" y="363" class="s">shared per agent</text>
+
+  <!-- session -->
+  <rect x="425" y="410" width="120" height="90" rx="5" class="pkg"/>
+  <text x="437" y="430" class="h2">session</text>
+  <text x="437" y="450" class="d">in-memory store</text>
+  <text x="437" y="467" class="d">1 token per site</text>
+  <text x="437" y="484" class="d">idle + absolute</text>
+  <text x="437" y="496" class="s">timeouts ≤ Rancher's</text>
+
+  <!-- ratelimit -->
+  <rect x="563" y="410" width="115" height="90" rx="5" class="pkg"/>
+  <text x="575" y="430" class="h2">ratelimit</text>
+  <text x="575" y="450" class="d">login per user</text>
+  <text x="575" y="467" class="d">login per IP (/64)</text>
+  <text x="575" y="484" class="d">feedback 10 / hour</text>
+  <text x="575" y="496" class="s">in memory, used by web</text>
+
+  <!-- a2a -->
+  <rect x="711" y="410" width="118" height="90" rx="5" class="pkg"/>
+  <text x="723" y="430" class="h2">a2a</text>
+  <text x="723" y="450" class="d">kagent A2A paths</text>
+  <text x="723" y="467" class="d">message/stream body</text>
+  <text x="723" y="484" class="d">SSE event parser</text>
+  <text x="723" y="496" class="s">isolates kagent 1.x</text>
+
+  <!-- config -->
+  <rect x="849" y="410" width="118" height="90" rx="5" class="pkg"/>
+  <text x="861" y="430" class="h2">config</text>
+  <text x="861" y="450" class="d">one YAML file</text>
+  <text x="861" y="467" class="d">sites, kagent,</text>
+  <text x="861" y="484" class="d">timeouts, limits</text>
+  <text x="861" y="496" class="s">used by all packages</text>
+
+  <!-- rancher -->
+  <rect x="425" y="530" width="542" height="80" rx="5" class="pkg"/>
+  <text x="437" y="550" class="h2">rancher</text>
+  <text x="437" y="570" class="d">per-site HTTP clients · TLS verified against each site's CA bundle (no skip-verify)</text>
+  <text x="437" y="587" class="d">JSON GET/POST + streaming POST (no client timeout; context-driven)</text>
+  <text x="437" y="603" class="s">speaks Rancher URLs only; knows nothing about A2A</text>
+
+  <!-- cmd note -->
+  <text x="425" y="648" class="d"><tspan font-weight="700">cmd/portal</tspan> loads config, wires the packages, runs http.Server (no WriteTimeout).</text>
+  <text x="425" y="668" class="d">Exactly 1 replica, Recreate rollout: a restart logs everyone out.</text>
+  <text x="425" y="684" class="d">Graceful shutdown revokes every session's Rancher tokens.</text>
+  <text x="425" y="710" class="s">arrows inside the pod = main calls between packages</text>
+
+  <!-- dependency arrows inside pod -->
+  <path d="M489,247 V273" class="dep" marker-end="url(#arrg)"/>
+  <path d="M627,247 V273" class="dep" marker-end="url(#arrg)"/>
+  <path d="M765,247 V273" class="dep" marker-end="url(#arrg)"/>
+  <path d="M903,247 V273" class="dep" marker-end="url(#arrg)"/>
+  <path d="M425,215 H414 V450 H423" class="dep" marker-end="url(#arrg)"/>
+  <path d="M549,370 V528" class="dep" marker-end="url(#arrg)"/>
+  <path d="M686,370 V528" class="dep" marker-end="url(#arrg)"/>
+  <path d="M705,370 V528" class="dep" marker-end="url(#arrg)"/>
+  <path d="M770,370 V408" class="dep" marker-end="url(#arrg)"/>
+  <path d="M844,370 V528" class="dep" marker-end="url(#arrg)"/>
+
+  <!-- config -> pod -->
+  <path d="M384,470 H403" class="ln" marker-end="url(#arr)"/>
+
+  <!-- browser <-> ingress <-> web -->
+  <path d="M222,192 H268" class="ln" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="245" y="184" class="s" text-anchor="middle">HTTPS</text>
+  <path d="M384,192 H423" class="ln" marker-end="url(#arr)"/>
+
+  <!-- badges on browser link -->
+  <g transform="translate(222,215)">
+    <circle cx="8" cy="0" r="8" fill="#2563eb"/><text x="8" y="3.5" class="bt" text-anchor="middle">1</text>
+    <circle cx="26" cy="0" r="8" fill="#16a34a"/><text x="26" y="3.5" class="bt" text-anchor="middle">2</text>
+    <circle cx="8" cy="20" r="8" fill="#ea580c"/><text x="8" y="23.5" class="bt" text-anchor="middle">3</text>
+    <circle cx="26" cy="20" r="8" fill="#9333ea"/><text x="26" y="23.5" class="bt" text-anchor="middle">4</text>
+    <circle cx="8" cy="40" r="8" fill="#db2777"/><text x="8" y="43.5" class="bt" text-anchor="middle">5</text>
+  </g>
+  <!-- badges on packages -->
+  <circle cx="541" cy="290" r="8" fill="#2563eb"/><text x="541" y="293.5" class="bt" text-anchor="middle">1</text>
+  <circle cx="661" cy="290" r="8" fill="#16a34a"/><text x="661" y="293.5" class="bt" text-anchor="middle">2</text>
+  <circle cx="679" cy="290" r="8" fill="#ea580c"/><text x="679" y="293.5" class="bt" text-anchor="middle">3</text>
+  <circle cx="817" cy="290" r="8" fill="#9333ea"/><text x="817" y="293.5" class="bt" text-anchor="middle">4</text>
+  <circle cx="955" cy="290" r="8" fill="#db2777"/><text x="955" y="293.5" class="bt" text-anchor="middle">5</text>
+  <circle cx="817" cy="425" r="8" fill="#9333ea"/><text x="817" y="428.5" class="bt" text-anchor="middle">4</text>
+  <circle cx="666" cy="425" r="8" fill="#2563eb"/><text x="666" y="428.5" class="bt" text-anchor="middle">1</text>
+
+  <!-- ============ portal -> Rancher sites ============ -->
+  <path d="M967,570 H1035" class="ln"/>
+  <path d="M1035,570 L1068,200" class="ln" marker-end="url(#arr)"/>
+  <path d="M1035,570 L1068,420" class="ln" marker-end="url(#arr)"/>
+  <path d="M1035,570 L1068,640" class="ln" marker-end="url(#arr)"/>
+  <text transform="translate(1030,410) rotate(-90)" class="s" text-anchor="middle">HTTPS · Bearer = user's own token for that site</text>
+
+  <!-- ============ Rancher sites ============ -->
+  <!-- site 1 -->
+  <rect x="1070" y="110" width="250" height="180" rx="8" class="site"/>
+  <text x="1082" y="132" class="h">Rancher site 1</text>
+  <text x="1082" y="149" class="s">v2.13 / v2.14 · tried first at login</text>
+  <circle cx="1088" cy="171" r="7" fill="#2563eb"/><text x="1088" y="174.5" class="bt" text-anchor="middle">1</text>
+  <text x="1100" y="174" class="m">POST /v1-public/login</text>
+  <circle cx="1088" cy="193" r="7" fill="#16a34a"/><text x="1088" y="196.5" class="bt" text-anchor="middle">2</text>
+  <text x="1100" y="196" class="m">GET /v1/management.cattle.io.clusters</text>
+  <circle cx="1088" cy="215" r="7" fill="#ea580c"/><text x="1088" y="218.5" class="bt" text-anchor="middle">3</text>
+  <circle cx="1104" cy="215" r="7" fill="#9333ea"/><text x="1104" y="218.5" class="bt" text-anchor="middle">4</text>
+  <circle cx="1120" cy="215" r="7" fill="#db2777"/><text x="1120" y="218.5" class="bt" text-anchor="middle">5</text>
+  <text x="1132" y="218" class="m">/k8s/clusters/&lt;id&gt;/… (proxy)</text>
+  <text x="1082" y="244" class="d">Manages its own set of clusters.</text>
+  <text x="1082" y="261" class="d">If rejected here: login stops.</text>
+
+  <!-- site 2 -->
+  <rect x="1070" y="330" width="250" height="180" rx="8" class="site"/>
+  <text x="1082" y="352" class="h">Rancher site 2</text>
+  <text x="1082" y="369" class="s">v2.13 / v2.14 · only after site 1 succeeds</text>
+  <circle cx="1088" cy="391" r="7" fill="#2563eb"/><text x="1088" y="394.5" class="bt" text-anchor="middle">1</text>
+  <text x="1100" y="394" class="m">POST /v1-public/login</text>
+  <circle cx="1088" cy="413" r="7" fill="#16a34a"/><text x="1088" y="416.5" class="bt" text-anchor="middle">2</text>
+  <text x="1100" y="416" class="m">GET /v1/management.cattle.io.clusters</text>
+  <circle cx="1088" cy="435" r="7" fill="#ea580c"/><text x="1088" y="438.5" class="bt" text-anchor="middle">3</text>
+  <circle cx="1104" cy="435" r="7" fill="#9333ea"/><text x="1104" y="438.5" class="bt" text-anchor="middle">4</text>
+  <circle cx="1120" cy="435" r="7" fill="#db2777"/><text x="1120" y="438.5" class="bt" text-anchor="middle">5</text>
+  <text x="1132" y="438" class="m">/k8s/clusters/&lt;id&gt;/… (proxy)</text>
+  <text x="1082" y="464" class="d">Logged in in parallel with site 3.</text>
+  <text x="1082" y="481" class="d">If rejected here: drift warning in log;</text>
+  <text x="1082" y="498" class="d">login still succeeds on the other sites.</text>
+
+  <!-- site 3 -->
+  <rect x="1070" y="550" width="250" height="180" rx="8" class="site"/>
+  <text x="1082" y="572" class="h">Rancher site 3</text>
+  <text x="1082" y="589" class="s">v2.13 / v2.14 · only after site 1 succeeds</text>
+  <circle cx="1088" cy="611" r="7" fill="#2563eb"/><text x="1088" y="614.5" class="bt" text-anchor="middle">1</text>
+  <text x="1100" y="614" class="m">POST /v1-public/login</text>
+  <circle cx="1088" cy="633" r="7" fill="#16a34a"/><text x="1088" y="636.5" class="bt" text-anchor="middle">2</text>
+  <text x="1100" y="636" class="m">GET /v1/management.cattle.io.clusters</text>
+  <circle cx="1088" cy="655" r="7" fill="#ea580c"/><text x="1088" y="658.5" class="bt" text-anchor="middle">3</text>
+  <circle cx="1104" cy="655" r="7" fill="#9333ea"/><text x="1104" y="658.5" class="bt" text-anchor="middle">4</text>
+  <circle cx="1120" cy="655" r="7" fill="#db2777"/><text x="1120" y="658.5" class="bt" text-anchor="middle">5</text>
+  <text x="1132" y="658" class="m">/k8s/clusters/&lt;id&gt;/… (proxy)</text>
+  <text x="1082" y="684" class="d">If unreachable: marked unavailable</text>
+  <text x="1082" y="701" class="d">for this session; others continue.</text>
+
+  <!-- AD -->
+  <rect x="1070" y="775" width="250" height="70" rx="8" class="ad"/>
+  <text x="1082" y="797" class="h2">On-prem Active Directory (LDAP)</text>
+  <text x="1082" y="815" class="d">Same directory for all 3 sites.</text>
+  <text x="1082" y="832" class="d">Rancher checks the password, not the portal.</text>
+  <path d="M1320,265 H1336 V810 H1322" class="dash"/>
+  <path d="M1320,485 H1336" class="dash"/>
+  <path d="M1320,705 H1336" class="dash"/>
+
+  <!-- ============ Downstream clusters ============ -->
+  <rect x="1396" y="106" width="280" height="650" rx="10" class="ds" opacity="0.45"/>
+  <rect x="1388" y="98" width="280" height="650" rx="10" class="ds" opacity="0.7"/>
+  <rect x="1380" y="90" width="280" height="650" rx="10" class="ds"/>
+  <text x="1394" y="112" class="h">Downstream clusters (×100+)</text>
+
+  <!-- tunnel strip -->
+  <rect x="1394" y="125" width="40" height="560" rx="5" class="dsi"/>
+  <text transform="translate(1419,405) rotate(-90)" class="d" text-anchor="middle">cattle-cluster-agent · Rancher's existing tunnel (no new ingress or port)</text>
+
+  <!-- tunnels from sites -->
+  <path d="M1320,170 H1392" class="ln" marker-end="url(#arr)"/>
+  <path d="M1320,390 H1392" class="ln" marker-end="url(#arr)"/>
+  <path d="M1320,610 H1392" class="ln" marker-end="url(#arr)"/>
+  <text x="1357" y="162" class="s" text-anchor="middle">tunnel</text>
+
+  <!-- apiserver -->
+  <rect x="1452" y="125" width="196" height="210" rx="6" class="dsi"/>
+  <text x="1464" y="146" class="h2">kube-apiserver</text>
+  <text x="1464" y="165" class="d">Kubernetes RBAC decides, on</text>
+  <text x="1464" y="180" class="d">every request, as the real user:</text>
+  <text x="1464" y="200" class="m">services/proxy</text>
+  <text x="1464" y="214" class="d">on kagent-controller</text>
+  <text x="1464" y="234" class="d">• get → agent card, history</text>
+  <text x="1464" y="250" class="d">• create → A2A POST</text>
+  <text x="1464" y="272" class="d">Granted by the "kagent user"</text>
+  <text x="1464" y="287" class="d">role (or cluster owner).</text>
+  <text x="1464" y="307" class="d">Answers the portal's SSAR</text>
+  <text x="1464" y="322" class="d">pre-check (UX only).</text>
+  <path d="M1434,230 H1450" class="ln" marker-end="url(#arr)"/>
+
+  <!-- kagent controller -->
+  <rect x="1452" y="375" width="196" height="160" rx="6" class="dsi"/>
+  <text x="1464" y="396" class="h2">kagent-controller :8083</text>
+  <text x="1464" y="413" class="s">namespace kagent · v0.9.6</text>
+  <text x="1464" y="432" class="m">/api/a2a/&lt;ns&gt;/&lt;agent&gt;/</text>
+  <text x="1464" y="446" class="m">/api/sessions/…</text>
+  <text x="1464" y="466" class="d">A2A JSON-RPC message/stream;</text>
+  <text x="1464" y="481" class="d">replies stream back as SSE.</text>
+  <text x="1464" y="496" class="d">Sessions API keeps past chats.</text>
+  <text x="1464" y="514" class="d">No auth of its own: RBAC</text>
+  <text x="1464" y="528" class="d">above is the gate.</text>
+  <path d="M1550,335 V373" class="ln" marker-end="url(#arr)"/>
+
+  <!-- agent -->
+  <rect x="1452" y="575" width="196" height="110" rx="6" class="dsi"/>
+  <text x="1464" y="596" class="h2">Custom Declarative agent</text>
+  <text x="1464" y="616" class="d">Read-only troubleshooting</text>
+  <text x="1464" y="631" class="d">agent; reads the cluster via</text>
+  <text x="1464" y="646" class="d">its own ServiceAccount.</text>
+  <text x="1464" y="668" class="s">same agent on every cluster</text>
+  <path d="M1550,535 V573" class="ln" marker-end="url(#arr)"/>
+
+  <text x="1394" y="704" class="s">Each cluster is managed by exactly one site.</text>
+  <text x="1394" y="719" class="d">kagent + agent YAML delivered by Fleet.</text>
+  <text x="1394" y="733" class="s">The portal never connects here directly.</text>
+
+  <!-- ============ Legend / flows ============ -->
+  <rect x="30" y="870" width="1630" height="205" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="46" y="893" class="h">Request flows</text>
+  <text x="160" y="893" class="s">Numbered badges mark where each flow passes.  Solid arrow = call · grey arrow = package call inside the portal · dashed = Rancher ↔ AD.</text>
+
+  <circle cx="54" cy="917" r="8" fill="#2563eb"/><text x="54" y="920.5" class="bt" text-anchor="middle">1</text>
+  <text x="70" y="921" class="lg"><tspan class="lgb">Login</tspan> — POST /login → ratelimit (per user, per IP) → auth tries site 1 only. Rejected: stop, no calls to sites 2–3 (one AD attempt, avoids lockout). Accepted: sites 2 and 3 in parallel. Tokens kept server-side in the session; password discarded.</text>
+
+  <circle cx="54" cy="944" r="8" fill="#16a34a"/><text x="54" y="947.5" class="bt" text-anchor="middle">2</text>
+  <text x="70" y="948" class="lg"><tspan class="lgb">Cluster list</tspan> — clusters calls each site with that site's token, merges the results labelled by site, hides each site's local cluster, greys out disconnected ones, caches per session (POST /clusters/refresh reloads).</text>
+
+  <circle cx="54" cy="971" r="8" fill="#ea580c"/><text x="54" y="974.5" class="bt" text-anchor="middle">3</text>
+  <text x="70" y="975" class="lg"><tspan class="lgb">Access check</tspan> — when a cluster is picked: SelfSubjectAccessReview (create services/proxy) and agent card, both through /k8s/clusters/&lt;id&gt;/. UX only; RBAC re-checks every chat request.</text>
+
+  <circle cx="54" cy="998" r="8" fill="#9333ea"/><text x="54" y="1001.5" class="bt" text-anchor="middle">4</text>
+  <text x="70" y="1002" class="lg"><tspan class="lgb">Chat</tspan> — chat + a2a POST message/stream to /k8s/clusters/&lt;id&gt;/api/v1/namespaces/kagent/services/http:kagent-controller:8083/proxy/api/a2a/&lt;ns&gt;/&lt;agent&gt;/; events relayed as SSE. Resumes past conversations; answers ask_user questions.</text>
+
+  <circle cx="54" cy="1025" r="8" fill="#db2777"/><text x="54" y="1028.5" class="bt" text-anchor="middle">5</text>
+  <text x="70" y="1029" class="lg"><tspan class="lgb">History</tspan> — on the cluster page, history GETs …/proxy/api/sessions/agent/&lt;ns&gt;/&lt;agent&gt; for the list and …/proxy/api/sessions/&lt;id&gt;/tasks for a transcript (GET /clusters/{site}/{id}/conversations/{cid}). Shared by everyone with access to the agent.</text>
+
+  <text x="70" y="1050" class="s">The Rancher token never leaves the portal backend. 401 → session ends · 403 → "no kagent access" · 502/503 → "cluster or agent unavailable".</text>
+  <text x="70" y="1065" class="s">Feedback (GET/POST /feedback) is rate-limited per user and written to the portal's audit log only; it makes no outbound call.</text>
+</svg>

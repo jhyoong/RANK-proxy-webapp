@@ -234,3 +234,54 @@ func TestTranscript_TasksErrors(t *testing.T) {
 		}
 	}
 }
+
+const pausedTasks = `[{"id":"t0","status":{"state":"completed","timestamp":"2026-11-20T11:00:00Z"},"history":[]},
+ {"id":"t1","status":{"state":"input-required","timestamp":"2026-11-20T11:34:22Z","message":{"role":"agent","parts":[` + approvalPart + `]}},"history":[]}]`
+
+func pausedEnv(t *testing.T, tasks string) env {
+	t.Helper()
+	return setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: tasks}}})
+}
+
+func TestPaused_OK(t *testing.T) {
+	e := pausedEnv(t, pausedTasks)
+	p, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1")
+	if err != nil || len(p.Items) != 1 || p.Items[0].Key != "call_del" {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestPaused_NotLast(t *testing.T) {
+	e := pausedEnv(t, strings.Replace(pausedTasks, `"id":"t0","status":{"state":"completed","timestamp":"2026-11-20T11:00:00Z"},"history":[]}`, `"id":"t0","status":{"state":"input-required","timestamp":"2026-11-20T11:00:00Z","message":{"role":"agent","parts":[`+approvalPart+`]}},"history":[]}`, 1))
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t0"); !errors.Is(err, history.ErrNotPaused) {
+		t.Fatal(err)
+	}
+}
+
+func TestPaused_NotInputRequired(t *testing.T) {
+	e := pausedEnv(t, strings.Replace(pausedTasks, `"input-required"`, `"completed"`, 1))
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1"); !errors.Is(err, history.ErrNotPaused) {
+		t.Fatal(err)
+	}
+}
+
+func TestPaused_UnknownTask(t *testing.T) {
+	e := pausedEnv(t, pausedTasks)
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "nope"); !errors.Is(err, history.ErrNotPaused) {
+		t.Fatal(err)
+	}
+}
+
+func TestPaused_Errors(t *testing.T) {
+	for code, want := range map[int]error{401: history.ErrExpired, 403: history.ErrForbidden} {
+		e := setup(t, ranchertest.FakeCluster{TasksStatus: code,
+			Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: pausedTasks}}})
+		if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1"); !errors.Is(err, want) {
+			t.Fatalf("%d: %v", code, err)
+		}
+	}
+	e := pausedEnv(t, pausedTasks)
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, "other", "t1"); !errors.Is(err, history.ErrNotFound) {
+		t.Fatal(err)
+	}
+}

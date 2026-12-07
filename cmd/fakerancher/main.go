@@ -101,6 +101,9 @@ func main() {
 	log.Printf("users: admin1/pass1 (all ok), drift/pass1 (site-2 rejects), nopr/pass1 (no AD principal), limited/pass1 (no-access on prod clusters)")
 	log.Printf("chat: ready clusters stream at 300ms/step; per site n=20 silent 20s gap, n=22 JSON-RPC error, n=23 failed, n=25 hang, n=26 cut off")
 	log.Printf("chat: a message containing %q pauses on an ask_user question", ranchertest.AskTrigger)
+	log.Printf("chat: %q, %q or %q pause on tool approvals (two tools, one subagent, ask_user plus a tool)",
+		ranchertest.ApprovalTrigger, ranchertest.SubagentTrigger, ranchertest.MixedTrigger)
+	log.Printf("chat: %q pauses on a nested subagent (read-only card)", ranchertest.NestedTrigger)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

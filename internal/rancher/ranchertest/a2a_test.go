@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jhyoong/RANK-proxy-webapp/internal/a2a"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/rancher/ranchertest"
 )
 
@@ -326,4 +327,202 @@ func TestFake_ChatAndListConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func (e *chatEnv) postBody(t *testing.T, body map[string]any) (*http.Response, error) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(context.Background(), "POST", e.base+chatPath, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("Content-Type", "application/json")
+	return e.client.Do(req)
+}
+
+func (e *chatEnv) tasksBody(t *testing.T, ctxID string) string {
+	t.Helper()
+	code, body := e.get(t, "api/sessions/"+ctxID+"/tasks")
+	if code != 200 {
+		t.Fatalf("tasks %d %s", code, body)
+	}
+	return body
+}
+
+func lastTaskID(t *testing.T, evs []string) string {
+	t.Helper()
+	var ev struct{ Result struct{ TaskID string } }
+	if err := json.Unmarshal([]byte(evs[len(evs)-1]), &ev); err != nil || ev.Result.TaskID == "" {
+		t.Fatalf("last event: %v %s", err, evs[len(evs)-1])
+	}
+	return ev.Result.TaskID
+}
+
+func TestFake_ApprovalPause(t *testing.T) {
+	e := newChatEnv(t, &ranchertest.Fake{})
+	resp, err := e.post(context.Background(), t, "AP", "Please "+ranchertest.ApprovalTrigger, "message/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := readEvents(t, resp)
+	last := evs[len(evs)-1]
+	for _, w := range []string{`"final":true`, `"input-required"`, "conf-del", "conf-scale", "call_del", "call_scale"} {
+		if !strings.Contains(last, w) {
+			t.Fatalf("last event lacks %s: %s", w, last)
+		}
+	}
+	body := e.tasksBody(t, "AP")
+	if !strings.Contains(body, `"input-required"`) || !strings.Contains(body, "conf-del") {
+		t.Fatalf("stored task: %s", body)
+	}
+	for _, c := range []string{ranchertest.ApprovalConfirmations, ranchertest.SubagentConfirmation, ranchertest.MixedConfirmations} {
+		if !json.Valid([]byte("[" + c + "]")) {
+			t.Fatalf("invalid fixture: %s", c)
+		}
+	}
+	resp, err = e.post(context.Background(), t, "SA", ranchertest.SubagentTrigger, "message/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs = readEvents(t, resp)
+	if last := evs[len(evs)-1]; !strings.Contains(last, "conf-sub") || !strings.Contains(last, "inner_conf") {
+		t.Fatalf("subagent: %s", last)
+	}
+}
+
+func TestFake_BatchResume(t *testing.T) {
+	e := newChatEnv(t, &ranchertest.Fake{})
+	resp, err := e.post(context.Background(), t, "BR", ranchertest.ApprovalTrigger, "message/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := lastTaskID(t, readEvents(t, resp))
+	decision := map[string]any{"decision_type": "batch",
+		"decisions":         map[string]any{"call_del": "approve", "call_scale": "reject"},
+		"rejection_reasons": map[string]any{"call_scale": "too risky"}}
+	resp, err = e.postBody(t, map[string]any{"jsonrpc": "2.0", "id": "1", "method": "message/stream",
+		"params": map[string]any{"message": map[string]any{
+			"kind": "message", "messageId": "m", "contextId": "BR", "taskId": task, "role": "user",
+			"parts": []any{
+				map[string]any{"kind": "data", "metadata": map[string]any{}, "data": decision},
+				map[string]any{"kind": "text", "text": "Decided tool approvals"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	evs := readEvents(t, resp)
+	if last := evs[len(evs)-1]; !strings.Contains(last, `"completed"`) {
+		t.Fatalf("last: %s", last)
+	}
+	var tasks struct {
+		Data []struct {
+			Status  struct{ State string }
+			History []struct {
+				Role  string
+				Parts []struct {
+					Kind string
+					Data map[string]any
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(e.tasksBody(t, "BR")), &tasks); err != nil || len(tasks.Data) != 1 {
+		t.Fatalf("tasks: %v", err)
+	}
+	if tasks.Data[0].Status.State != "completed" {
+		t.Fatalf("state %q", tasks.Data[0].Status.State)
+	}
+	var found bool
+	for _, m := range tasks.Data[0].History {
+		for _, p := range m.Parts {
+			if m.Role == "user" && p.Kind == "data" {
+				got, _ := json.Marshal(p.Data)
+				want, _ := json.Marshal(decision)
+				found = string(got) == string(want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("batch data part not stored verbatim: %s", e.tasksBody(t, "BR"))
+	}
+
+	// Strictness: unknown type and batch without decisions are rejected.
+	for _, bad := range []map[string]any{{"decision_type": "nope"}, {"decision_type": "batch"}} {
+		resp, err = e.postBody(t, map[string]any{"jsonrpc": "2.0", "id": "1", "method": "message/stream",
+			"params": map[string]any{"message": map[string]any{
+				"kind": "message", "messageId": "m", "contextId": "BR", "taskId": task, "role": "user",
+				"parts": []any{map[string]any{"kind": "data", "data": bad}, map[string]any{"kind": "text", "text": "x"}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("%v: status %d", bad, resp.StatusCode)
+		}
+	}
+}
+
+func TestFake_MixedTriggerPrecedence(t *testing.T) {
+	e := newChatEnv(t, &ranchertest.Fake{})
+	resp, err := e.post(context.Background(), t, "MX", "x "+ranchertest.MixedTrigger, "message/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := readEvents(t, resp)
+	last := evs[len(evs)-1]
+	for _, w := range []string{"adk-conf-1", "ask_user", "conf-del", "delete_pod"} {
+		if !strings.Contains(last, w) {
+			t.Fatalf("last lacks %s: %s", w, last)
+		}
+	}
+	if strings.Contains(last, "conf-scale") {
+		t.Fatalf("mixed has scale: %s", last)
+	}
+}
+
+func TestFake_NestedTrigger(t *testing.T) {
+	e := newChatEnv(t, &ranchertest.Fake{})
+	for _, tc := range []struct{ text, want string }{
+		{"x " + ranchertest.NestedTrigger, "conf-nested"},
+		{ranchertest.SubagentTrigger, "conf-sub"},
+		{ranchertest.ApprovalTrigger, "conf-scale"},
+	} {
+		resp, err := e.post(context.Background(), t, "NS-"+tc.want, tc.text, "message/stream")
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs := readEvents(t, resp)
+		last := evs[len(evs)-1]
+		if !strings.Contains(last, tc.want) {
+			t.Fatalf("%q: last lacks %s: %s", tc.text, tc.want, last)
+		}
+		if tc.want != "conf-nested" {
+			if strings.Contains(last, "conf-nested") {
+				t.Fatalf("%q paused nested: %s", tc.text, last)
+			}
+			continue
+		}
+		var ev struct {
+			Result struct {
+				Status struct {
+					Message struct {
+						Parts []struct {
+							Metadata map[string]json.RawMessage `json:"metadata"`
+							Data     json.RawMessage            `json:"data"`
+						} `json:"parts"`
+					} `json:"message"`
+				} `json:"status"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(last), &ev); err != nil {
+			t.Fatal(err)
+		}
+		p := &a2a.Pause{}
+		for _, part := range ev.Result.Status.Message.Parts {
+			p.AddPart(part.Metadata, part.Data)
+		}
+		if p.Unsupported != a2a.UnsupportedNested || len(p.Items) != 1 || !strings.Contains(p.Items[0].Name, "__NS__") {
+			t.Fatalf("pause %+v", p)
+		}
+	}
 }

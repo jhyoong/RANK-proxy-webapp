@@ -25,49 +25,150 @@ type Chat interface {
 	Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out))
 }
 
-// maxQuestions caps the answer lists of one ask_user reply.
-const maxQuestions = 50
+const (
+	// maxQuestions caps the answer lists of one ask_user reply.
+	maxQuestions = 50
+	// maxItems caps the decisions in one request.
+	maxItems = a2a.MaxPauseItems
+	// maxReasonBytes caps one rejection reason.
+	maxReasonBytes = 1000
+	// maxLoggedReason caps a rejection reason in the audit log, in runes.
+	maxLoggedReason = 500
+	// maxKeyBytes is the longest decision key a2a.ValidTaskID accepts.
+	maxKeyBytes = 128
+	// maxEscape is the most bytes JSON may spend on one byte of a string
+	// (a \u00XX escape).
+	maxEscape = 6
+)
 
-// chatRequest is a new message (Text), or the reply to an ask_user question
-// paused in TaskID: its Answers (one list per question, in order) or Skip.
-type chatRequest struct {
-	Text      string     `json:"text"`
-	ContextID string     `json:"context_id"`
-	TaskID    string     `json:"task_id"`
-	Answers   [][]string `json:"answers"`
-	Skip      bool       `json:"skip"`
+// bodyLimit is the most bytes a chat request body may take: a message or
+// answers of limit bytes plus every rejection reason, all fully
+// JSON-escaped, each item's key twice (decision and reason), and 16 KiB of
+// room for the rest of the JSON.
+func bodyLimit(limit int) int64 {
+	text := limit + maxItems*maxReasonBytes
+	keys := maxItems * 2 * (maxKeyBytes + 16)
+	return int64(maxEscape*text + keys + 16<<10)
 }
 
-// resume validates the answer fields: it returns nil for a plain message, or
-// the HTTP status for a bad request.
-func (req chatRequest) resume(limit int) (*chat.Resume, int) {
-	if req.TaskID == "" && req.Answers == nil && !req.Skip {
+// forbiddenMsg answers a decision when kagent refuses the read-back.
+const forbiddenMsg = "You don't have kagent access on this cluster"
+
+// Copy for a decision refused before the reply starts.
+const (
+	staleMsg = "This request has already been decided or has changed. Reopen the conversation to see where it is."
+	lockMsg  = "This request is already being decided"
+)
+
+// chatRequest is a new message (Text), or the decision on the step paused in
+// TaskID: one entry per waiting item in Decisions ("approve" or "reject"),
+// Reasons for rejected items, and the ask_user Answers (one list per
+// question, in order) when the questions are answered.
+type chatRequest struct {
+	Text      string            `json:"text"`
+	ContextID string            `json:"context_id"`
+	TaskID    string            `json:"task_id"`
+	Decisions map[string]string `json:"decisions"`
+	Reasons   map[string]string `json:"reasons"`
+	Answers   [][]string        `json:"answers"`
+}
+
+// decision is a decision request that passed the shape checks.
+type decision struct {
+	choices map[string]a2a.Choice
+	answers [][]string
+}
+
+// decision checks the decision fields' shape: it returns nil for a plain
+// message, or the HTTP status for a bad request. Whether the decision fits
+// the paused step is checked later, against kagent.
+func (req chatRequest) decision(limit int) (*decision, int) {
+	if req.TaskID == "" {
+		if req.Decisions != nil || req.Reasons != nil || req.Answers != nil {
+			return nil, http.StatusBadRequest
+		}
 		return nil, 0
 	}
-	if req.Skip {
-		if !a2a.ValidTaskID(req.TaskID) || req.Answers != nil {
-			return nil, http.StatusBadRequest
-		}
-		return &chat.Resume{TaskID: req.TaskID, Skip: true}, 0
-	}
-	if !a2a.ValidTaskID(req.TaskID) || len(req.Answers) == 0 || len(req.Answers) > maxQuestions {
+	if !a2a.ValidTaskID(req.TaskID) || len(req.Decisions) == 0 || len(req.Decisions) > maxItems {
 		return nil, http.StatusBadRequest
 	}
-	size := 0
-	for _, list := range req.Answers {
-		answered := false
-		for _, a := range list {
-			size += len(a)
-			answered = answered || strings.TrimSpace(a) != ""
-		}
-		if !answered || len(list) > maxQuestions {
+	choices := make(map[string]a2a.Choice, len(req.Decisions))
+	for k, v := range req.Decisions {
+		if !a2a.ValidTaskID(k) || v != "approve" && v != "reject" {
 			return nil, http.StatusBadRequest
 		}
+		choices[k] = a2a.Choice{Approve: v == "approve"}
 	}
-	if size > limit {
+	tooLong := false
+	for k, reason := range req.Reasons {
+		c, ok := choices[k]
+		if !ok || c.Approve {
+			return nil, http.StatusBadRequest
+		}
+		tooLong = tooLong || len(reason) > maxReasonBytes
+		c.Reason = reason
+		choices[k] = c
+	}
+	if tooLong {
 		return nil, http.StatusRequestEntityTooLarge
 	}
-	return &chat.Resume{TaskID: req.TaskID, Answers: req.Answers}, 0
+	if req.Answers != nil {
+		if len(req.Answers) == 0 || len(req.Answers) > maxQuestions {
+			return nil, http.StatusBadRequest
+		}
+		size := 0
+		for _, list := range req.Answers {
+			answered := false
+			for _, a := range list {
+				size += len(a)
+				answered = answered || strings.TrimSpace(a) != ""
+			}
+			if !answered || len(list) > maxQuestions {
+				return nil, http.StatusBadRequest
+			}
+		}
+		if size > limit {
+			return nil, http.StatusRequestEntityTooLarge
+		}
+	}
+	return &decision{choices: choices, answers: req.Answers}, 0
+}
+
+// auditItem is one decided item in the hitl_decision log record. Key, Name
+// and Subagent come from the step as read back from kagent.
+type auditItem struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Subagent string `json:"subagent"`
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+// auditItems lists p's waiting items, in order, with the user's choices.
+func auditItems(p *a2a.Pause, choices map[string]a2a.Choice) []auditItem {
+	items := make([]auditItem, 0, len(p.Items))
+	for _, k := range p.Keys() {
+		it, _ := p.Item(k)
+		c := choices[k]
+		ai := auditItem{Key: it.Key, Name: it.Name, Subagent: it.Subagent, Decision: "approve"}
+		if !c.Approve {
+			ai.Decision, ai.Reason = "reject", capRunes(c.Reason, maxLoggedReason)
+		}
+		items = append(items, ai)
+	}
+	return items
+}
+
+// capRunes cuts s to at most n runes.
+func capRunes(s string, n int) string {
+	i := 0
+	for j := range s {
+		if i == n {
+			return s[:j]
+		}
+		i++
+	}
+	return s
 }
 
 // chat streams one kagent reply as server-sent events. Every check answers
@@ -88,8 +189,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := s.cfg.Chat.MaxMessageBytes
 	s.setBodyDeadline(w)
-	// Room for the JSON around an ask_user reply's answers, which may total limit.
-	r.Body = http.MaxBytesReader(w, r.Body, int64(limit)+16<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(limit))
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		var tooBig *http.MaxBytesError
@@ -107,8 +207,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "message too long", http.StatusRequestEntityTooLarge)
 		return
 	}
-	resume, code := req.resume(limit)
-	if code == 0 && (resume == nil && strings.TrimSpace(req.Text) == "" || !a2a.ValidUUID(req.ContextID)) {
+	dec, code := req.decision(limit)
+	if code == 0 && (dec == nil && strings.TrimSpace(req.Text) == "" || !a2a.ValidUUID(req.ContextID)) {
 		code = http.StatusBadRequest
 	}
 	if code != 0 {
@@ -134,6 +234,53 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.unclaim(sess.ID)
 
+	text := req.Text
+	var resume *chat.Resume
+	if dec != nil {
+		// kagent approves any waiting item a decision leaves out, and hands a
+		// stale decision to the model as a new message: so lock the task,
+		// re-read what it waits on, and require an exact match.
+		key := row.Site + "/" + row.ID + "/" + req.TaskID
+		if !s.claimTask(key) {
+			http.Error(w, lockMsg, http.StatusConflict)
+			return
+		}
+		defer s.unclaimTask(key)
+		pause, err := s.hist.Paused(r.Context(), sess.Sites, row, req.ContextID, req.TaskID)
+		switch {
+		case err == nil && pause != nil:
+		case errors.Is(err, history.ErrExpired):
+			s.expire(sess)
+			s.setCookie(w, "", -1)
+			http.Error(w, "session expired", http.StatusUnauthorized)
+			return
+		case errors.Is(err, history.ErrForbidden):
+			http.Error(w, forbiddenMsg, http.StatusForbidden)
+			return
+		case err == nil, errors.Is(err, history.ErrNotFound), errors.Is(err, history.ErrNotPaused):
+			http.Error(w, staleMsg, http.StatusConflict)
+			return
+		default:
+			s.log.Warn("paused read-back failed", "event", "history_failed", "site", row.Site, "cluster", row.ID, "err", err)
+			http.Error(w, "history unavailable", http.StatusBadGateway)
+			return
+		}
+		switch err := a2a.Validate(pause, dec.choices, dec.answers); {
+		case err == nil:
+		case errors.Is(err, a2a.ErrKeysMismatch), errors.Is(err, a2a.ErrUnsupported):
+			http.Error(w, staleMsg, http.StatusConflict)
+			return
+		default: // ErrAnswersMismatch, ErrAnswersAndReject
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		s.log.Info("hitl decision", "event", "hitl_decision", "site", row.Site, "cluster", row.ID,
+			"principal", sess.Principal, "context_id", req.ContextID, "task_id", req.TaskID,
+			"items", auditItems(pause, dec.choices), "answered", len(dec.answers))
+		text = ""
+		resume = &chat.Resume{TaskID: req.TaskID, Pause: pause, Choices: dec.choices, Answers: dec.answers}
+	}
+
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("X-Accel-Buffering", "no")
@@ -141,7 +288,12 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 	expired := false
-	s.ch.Send(r.Context(), sess.Sites, row, sess.Principal, req.Text, req.ContextID, resume, func(o chat.Out) {
+	// Residual window: if the browser disconnects, Send returns and the
+	// deferred unclaimTask releases the task lock while kagent may still
+	// briefly report the task as input-required. A second decision in that
+	// window passes the read-back and reaches kagent; the likely outcome is a
+	// stray user turn, since kagent filters confirmations already responded to.
+	s.ch.Send(r.Context(), sess.Sites, row, sess.Principal, text, req.ContextID, resume, func(o chat.Out) {
 		if e, ok := o.Data.(chat.Error); ok && o.Type == "error" && e.Code == "expired" {
 			expired = true
 		}
@@ -212,6 +364,24 @@ func (s *server) unclaim(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.active, id)
+}
+
+// claimTask marks a paused task as being decided. It reports false if a
+// decision on it is already being sent.
+func (s *server) claimTask(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deciding[key] {
+		return false
+	}
+	s.deciding[key] = true
+	return true
+}
+
+func (s *server) unclaimTask(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.deciding, key)
 }
 
 // writeEvent writes o as one SSE event. json.Marshal escapes newlines and

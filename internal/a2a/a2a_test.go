@@ -92,9 +92,12 @@ func TestStreamRequest(t *testing.T) {
 	}
 }
 
-func TestResumeRequest(t *testing.T) {
+func TestDecideRequest_Envelope(t *testing.T) {
 	ctxID := a2a.NewUUID()
-	b, err := json.Marshal(a2a.ResumeRequest(ctxID, "T1", [][]string{{"prod"}, {"free text", "chip"}}))
+	p := &a2a.Pause{Items: []a2a.PauseItem{{Key: "call_ask", Kind: a2a.ItemQuestions, Name: "ask_user",
+		Questions: []a2a.Question{{Question: "Which env?"}, {Question: "Anything else?"}}}}}
+	approve := map[string]a2a.Choice{"call_ask": {Approve: true}}
+	b, err := json.Marshal(a2a.DecideRequest(ctxID, "T1", p, approve, [][]string{{"prod"}, {"free text", "chip"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,31 +140,8 @@ func TestResumeRequest(t *testing.T) {
 		t.Fatalf("text part = %s", b)
 	}
 	// A nil answer list is sent as [], never null.
-	b, _ = json.Marshal(a2a.ResumeRequest(ctxID, "T1", [][]string{nil}))
+	b, _ = json.Marshal(a2a.DecideRequest(ctxID, "T1", p, approve, [][]string{nil}))
 	if !strings.Contains(string(b), `[{"answer":[]}]`) {
-		t.Fatalf("body = %s", b)
-	}
-}
-
-func TestSkipRequest(t *testing.T) {
-	b, _ := json.Marshal(a2a.SkipRequest("c1", "T1"))
-	var r struct {
-		Params struct {
-			Message struct {
-				TaskID    string `json:"taskId"`
-				ContextID string `json:"contextId"`
-				Parts     []struct {
-					Kind string         `json:"kind"`
-					Text string         `json:"text"`
-					Data map[string]any `json:"data"`
-				} `json:"parts"`
-			} `json:"message"`
-		} `json:"params"`
-	}
-	_ = json.Unmarshal(b, &r)
-	m := r.Params.Message
-	if m.TaskID != "T1" || m.ContextID != "c1" || len(m.Parts) != 2 || m.Parts[0].Data["decision_type"] != "reject" ||
-		m.Parts[0].Data["ask_user_answers"] != nil || m.Parts[0].Data["rejection_reason"] == "" || m.Parts[1].Text != "Skipped questions" {
 		t.Fatalf("body = %s", b)
 	}
 }

@@ -100,6 +100,12 @@ metadata:
   labels: {app: portal}
 spec:
   replicas: 1 # in-memory sessions: must stay at 1 (sessions live in memory)
+  # Recreate, not RollingUpdate: a rolling update briefly runs two pods with
+  # separate in-memory sessions, so users bounce between logged in and out.
+  # Every restart logs everyone out either way; Recreate trades that for a
+  # short outage and a clean re-login.
+  strategy:
+    type: Recreate
   selector:
     matchLabels: {app: portal}
   template:

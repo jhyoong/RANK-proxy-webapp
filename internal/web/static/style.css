@@ -51,6 +51,8 @@
  *   section.ask       ask_user question card: .ask-title (+ .ask-badge), fieldset.ask-q > legend.ask-question,
  *                     .ask-choices > button.ask-choice[aria-pressed], input.ask-text, .ask-actions;
  *                     .ask.answered is read-only (.ask-q > .ask-question + .ask-answer); .ask.skipped grey badge
+ *   section.ask.approval  tool approval card: .approval-item > .approval-name, details.approval-args,
+ *                     .approval-toggle > .ask-choice.approve/.reject, label.approval-reason; .approval-badge.approve/.reject
  *   .composer         textarea#msg + .composer-actions (#count, #stop, #send)
  *   .md               Markdown typography: p, headings, lists, code, pre, tables, blockquote, hr
  */
@@ -630,6 +632,38 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
 .ask-text:focus { outline: none; border-color: var(--accent); }
 .ask-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
 .ask.skipped .ask-badge { color: var(--slate-600); background: var(--slate-100); border-color: var(--slate-300); }
+
+/* Tool approvals: section.ask.approval. Each .approval-item has a .approval-name line (wrench, name, "via"),
+   details.approval-args > pre, an Approve / Reject .approval-toggle (button.ask-choice.approve / .reject) and,
+   on Reject, label.approval-reason. Read-only items carry .approval-badge.approve / .reject. */
+.approval-item { margin: 0 0 var(--s3); padding: 0 0 var(--s3); border-bottom: 1px solid var(--slate-200); }
+.approval.answered .approval-item { margin: 0; padding: 0; border-bottom: 0; }
+.approval-name { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); font-weight: 600; color: var(--navy); overflow-wrap: anywhere; }
+.approval-name .muted { font-weight: 400; }
+.approval-args { margin: 0 0 var(--s2); }
+.approval-args > summary { font-size: .75rem; font-weight: 600; text-transform: uppercase; color: var(--slate-500); cursor: pointer; }
+.approval-args pre {
+  margin: var(--s1) 0 0;
+  max-height: 24rem;
+  padding: var(--s2);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--slate-700);
+  background: var(--slate-50);
+  border-radius: 4px;
+}
+.approval-toggle { margin-bottom: 0; }
+.ask-choice.approve[aria-pressed="true"] { color: #fff; background: var(--ok); border-color: var(--ok); }
+.ask-choice.reject[aria-pressed="true"] { color: #fff; background: var(--error); border-color: var(--error); }
+.approval-reason { display: block; margin-top: var(--s2); }
+.approval-reason .tool-label { display: block; margin-top: 0; }
+.approval-reason[hidden], .approval-hint[hidden], .ask-hint[hidden] { display: none; }
+fieldset.ask-q:disabled { opacity: .55; }
+.approval-hint { margin: var(--s1) 0 0; font-size: .8rem; }
+.approval-reason-text { margin: var(--s1) 0 0; font-size: .9rem; overflow-wrap: anywhere; }
+.approval-badge.reject { color: var(--error); background: #fef2f2; border-color: #fecaca; }
+.approval .notice { margin: var(--s2) 0 0; }
 
 .chat-main > .empty { margin: auto; }
 

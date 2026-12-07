@@ -32,7 +32,8 @@
   var polling = false;      // following a running turn through its transcript
   var unconfirmed = false;  // following a new conversation kagent may never have created
   var pollFails = 0, lastBody = null;
-  var asking = null;        // {card, taskId}: the ask_user question awaiting an answer
+  var pausing = null;       // {card, taskId, update}: the paused step awaiting a decision
+  var conflict = '';        // why the last decision was refused (409), shown until the next one
   var placeholder = msg.getAttribute('placeholder') || '';
   var strip = document.getElementById('feedback-strip');
   var feedbackUrl = ds.feedbackUrl || '', page = ds.page || '';
@@ -141,10 +142,16 @@
     log.replaceChildren();
     tools = Object.create(null);
     open = last = null;
-    asking = null;
+    pausing = null;
   }
 
-  // ---------- Questions (kagent's ask_user tool) ----------
+  // ---------- Paused steps (tool approvals and kagent's ask_user tool) ----------
+
+  var UNSUPPORTED = "This request can't be answered from the portal. Open it in kagent's UI.";
+  var MIXED_NOTE = 'Rejecting a tool skips these questions.';
+  var MAX_REASON = 1000;  // bytes, as the server counts them
+
+  function byteLen(s) { return new TextEncoder().encode(s).length; }
 
   function askCard(q) {
     var card = el('section', 'ask');
@@ -170,33 +177,48 @@
     return append(card);
   }
 
-  // addAsk draws a question set the user can answer: choice buttons (one or
-  // many, per question) plus free text. Submit sends one answer list per
-  // question, in order, to resume the paused task; Skip declines them all.
-  function addAsk(q) {
-    var card = askCard(q);
-    var qs = q.questions || [];
+  // toolHead draws a tool item's name, its subagent and its arguments
+  // (open unless the item is read-only).
+  function toolHead(parent, it, openArgs) {
+    var head = parent.appendChild(el('p', 'approval-name'));
+    head.appendChild(wrench());
+    head.appendChild(el('span', '', it.name || 'tool'));
+    if (it.subagent) head.appendChild(el('span', 'muted', ' · via ' + it.subagent));
+    if (it.args) {
+      var d = parent.appendChild(el('details', 'approval-args'));
+      d.open = openArgs;
+      d.appendChild(el('summary', '', 'Arguments'));
+      d.appendChild(el('pre', '', it.args));
+    }
+    return head;
+  }
+
+  // addApproval draws a decided tool item, read-only: {name, args, subagent,
+  // approved, reason}.
+  function addApproval(it) {
+    var card = el('section', 'ask answered approval');
+    card.setAttribute('aria-label', 'Tool approval');
+    var row = card.appendChild(el('div', 'approval-item'));
+    var head = toolHead(row, it, false);
+    head.appendChild(el('span', 'ask-badge approval-badge ' + (it.approved ? 'approve' : 'reject'),
+      it.approved ? 'Approved' : 'Rejected'));
+    if (!it.approved && it.reason) {
+      var p = row.appendChild(el('p', 'approval-reason-text'));
+      p.appendChild(el('span', 'muted', 'Reason: '));
+      p.appendChild(document.createTextNode(it.reason));
+    }
+    return append(card);
+  }
+
+  // questionFields draws a question set the user can answer: choice buttons
+  // (one or many, per question) plus free text. onEnter runs on Enter in a
+  // text field.
+  function questionFields(card, qs, onChange, onEnter) {
     var picks = qs.map(function () { return []; });
-    var texts = [];
-    var submit = el('button', 'btn btn-primary', 'Submit answers');
-    submit.type = 'button';
-    var skip = el('button', 'btn', 'Skip');
-    skip.type = 'button';
-    skip.title = 'Let the agent continue without answers';
-    function answers() {
-      return qs.map(function (qu, i) {
-        var a = picks[i].slice();
-        var t = texts[i].value.trim();
-        if (t) a.push(t);
-        return a;
-      });
-    }
-    function update() {
-      skip.disabled = !!ctrl || polling || locked;
-      submit.disabled = skip.disabled || !answers().every(function (a) { return a.length > 0; });
-    }
+    var texts = [], sets = [];
     qs.forEach(function (qu, i) {
       var fs = card.appendChild(el('fieldset', 'ask-q'));
+      sets.push(fs);
       fs.appendChild(el('legend', 'ask-question', qu.question || 'Question ' + (i + 1)));
       var choices = qu.choices || [];
       if (choices.length) {
@@ -212,7 +234,7 @@
             else if (qu.multiple) picks[i].push(c);
             else picks[i] = [c];
             btns.forEach(function (o, j) { o.setAttribute('aria-pressed', picks[i].indexOf(choices[j]) >= 0 ? 'true' : 'false'); });
-            update();
+            onChange();
           });
           return b;
         });
@@ -221,29 +243,211 @@
       t.type = 'text';
       t.placeholder = choices.length ? 'Or type your own answer' : 'Your answer';
       t.setAttribute('aria-label', (qu.question || 'Question ' + (i + 1)) + ': your answer');
-      t.addEventListener('input', update);
+      t.addEventListener('input', onChange);
       t.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          onEnter();
+        }
+      });
+      texts.push(t);
+    });
+    return {
+      answers: function () {
+        return qs.map(function (qu, i) {
+          var a = picks[i].slice();
+          var t = texts[i].value.trim();
+          if (t) a.push(t);
+          return a;
+        });
+      },
+      disable: function (off) { sets.forEach(function (fs) { fs.disabled = off; }); }
+    };
+  }
+
+  function button(text, cls) {
+    var b = el('button', cls, text);
+    b.type = 'button';
+    return b;
+  }
+
+  // addPause draws a paused step: {task_id, items, unsupported}. Each tool
+  // item gets an Approve / Reject toggle (and a reason on Reject); the
+  // questions item, if any, its answer fields. Every item key is sent:
+  // a question key is "approve" only when its answers go with it.
+  function addPause(p) {
+    var items = p.items || [];
+    var tls = items.filter(function (it) { return it.kind === 'tool'; });
+    var qi = null;
+    items.forEach(function (it) { if (it.kind === 'questions' && !qi) qi = it; });
+    var card;
+    if (!tls.length && qi) {
+      card = askCard(qi);
+    } else {
+      card = el('section', 'ask approval');
+      card.setAttribute('aria-label', tls.length ? 'Approval request from the agent' : 'Request from the agent');
+      // No tool rows (e.g. a credential request): don't ask to approve one.
+      card.appendChild(el('p', 'ask-title', !tls.length ? 'The agent is waiting for you'
+        : tls.length > 1 ? 'Approve these tool calls?' : 'Approve this tool call?'));
+    }
+
+    if (p.unsupported) {
+      tls.forEach(function (it) { toolHead(card.appendChild(el('div', 'approval-item')), it, true); });
+      if (qi) {
+        if (tls.length) card.appendChild(el('p', 'ask-title', 'Questions for you'));
+        (qi.questions || []).forEach(function (qu, i) {
+          card.appendChild(el('div', 'ask-q')).appendChild(el('p', 'ask-question', qu.question || 'Question ' + (i + 1)));
+        });
+      }
+      card.appendChild(el('p', 'notice warning', UNSUPPORTED));
+      pausing = { card: append(card), taskId: p.task_id, update: function () {} };
+      return pausing;
+    }
+
+    var submit = button(tls.length ? 'Submit' : 'Submit answers', 'btn btn-primary');
+    var skip = button('Skip', 'btn');
+    skip.title = tls.length ? 'Skip the questions; the tools are sent as set' : 'Let the agent continue without answers';
+    var rejectAll = button('Reject all', 'btn');
+    var rows = tls.map(function (it) {
+      var r = { it: it, dec: '' };
+      var row = card.appendChild(el('div', 'approval-item'));
+      toolHead(row, it, true);
+      var group = row.appendChild(el('div', 'ask-choices approval-toggle'));
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', 'Decision for ' + (it.name || 'tool'));
+      r.approve = group.appendChild(button('Approve', 'ask-choice approve'));
+      r.reject = group.appendChild(button('Reject', 'ask-choice reject'));
+      var lab = row.appendChild(el('label', 'approval-reason'));
+      lab.hidden = true;
+      lab.appendChild(el('span', 'tool-label', 'Reason (optional)'));
+      r.reason = lab.appendChild(el('input', 'ask-text'));
+      r.reason.type = 'text';
+      r.reason.maxLength = MAX_REASON;
+      r.reason.placeholder = 'Tell the agent why';
+      r.reason.setAttribute('aria-label', 'Reason for rejecting ' + (it.name || 'tool') + ' (optional)');
+      r.tooLong = row.appendChild(el('p', 'error approval-hint', 'Keep the reason under 1,000 bytes.'));
+      r.tooLong.hidden = true;
+      r.lab = lab;
+      function set(d) {
+        r.dec = d;
+        r.approve.setAttribute('aria-pressed', d === 'approve' ? 'true' : 'false');
+        r.reject.setAttribute('aria-pressed', d === 'reject' ? 'true' : 'false');
+        lab.hidden = d !== 'reject';
+        // Leaving Reject drops the reason: a hidden one must not grey out
+        // Reject all, nor be sent later.
+        if (d !== 'reject') {
+          r.reason.value = '';
+          r.tooLong.hidden = true;
+        }
+        update();
+      }
+      r.set = set;
+      r.approve.setAttribute('aria-pressed', 'false');
+      r.reject.setAttribute('aria-pressed', 'false');
+      r.approve.addEventListener('click', function () { set('approve'); });
+      r.reject.addEventListener('click', function () { set('reject'); });
+      r.reason.addEventListener('input', update);
+      r.reason.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           if (!submit.disabled) submit.click();
         }
       });
-      texts.push(t);
+      return r;
     });
+
+    var qf = null, note = null;
+    if (qi) {
+      if (tls.length) {
+        var qh = card.appendChild(el('p', 'ask-title', 'Questions for you'));
+        if (qi.subagent) qh.appendChild(el('span', 'muted', ' · via ' + qi.subagent));
+        note = card.appendChild(el('p', 'muted ask-hint', MIXED_NOTE));
+        note.hidden = true;
+      }
+      qf = questionFields(card, qi.questions || [], update, function () { if (!submit.disabled) submit.click(); });
+    }
+
+    function reasonOk(r) { return byteLen(r.reason.value.trim()) <= MAX_REASON; }
+    function update() {
+      var busy = !!ctrl || polling || locked;
+      var anyReject = rows.some(function (r) { return r.dec === 'reject'; });
+      var decided = rows.every(function (r) { return r.dec !== ''; });
+      var reasonsOk = true;
+      rows.forEach(function (r) {
+        var ok = r.dec !== 'reject' || reasonOk(r);
+        r.tooLong.hidden = ok;
+        reasonsOk = reasonsOk && ok;
+        r.approve.disabled = r.reject.disabled = r.reason.disabled = busy;
+      });
+      if (qf) qf.disable(busy || anyReject);
+      if (note) note.hidden = !anyReject;
+      rejectAll.disabled = busy || !rows.every(reasonOk);
+      skip.disabled = busy || !decided || !reasonsOk;
+      // A questions item with no questions has nothing to submit (the
+      // server refuses empty answers): only Skip, or a Reject, sends it.
+      submit.disabled = skip.disabled ||
+        (qf && !anyReject && (!(qi.questions || []).length ||
+          !qf.answers().every(function (a) { return a.length > 0; })));
+    }
+    // collect builds the decision: every key, reasons for rejected tools
+    // that have one, and the answers when the questions are answered.
+    function collect(skipQs) {
+      var decisions = {}, reasons = {}, answers = null, anyReject = false;
+      rows.forEach(function (r) {
+        decisions[r.it.key] = r.dec;
+        if (r.dec !== 'reject') return;
+        anyReject = true;
+        var why = r.reason.value.trim();
+        if (why) reasons[r.it.key] = why;
+      });
+      if (qi) {
+        if (skipQs || anyReject) {
+          decisions[qi.key] = 'reject';
+        } else {
+          decisions[qi.key] = 'approve';
+          answers = qf.answers();
+        }
+      }
+      decide(p, decisions, reasons, answers);
+    }
+
     var actions = card.appendChild(el('div', 'ask-actions'));
-    actions.appendChild(skip);
+    if (tls.length) actions.appendChild(rejectAll);
+    if (qi) actions.appendChild(skip);
     actions.appendChild(submit);
     submit.addEventListener('click', function () {
       update();
-      if (!submit.disabled) answer(q, answers());
+      if (!submit.disabled) collect(false);
     });
     skip.addEventListener('click', function () {
       update();
-      if (!skip.disabled) answer(q, null);
+      if (!skip.disabled) collect(true);
+    });
+    rejectAll.addEventListener('click', function () {
+      update();
+      if (rejectAll.disabled) return;
+      rows.forEach(function (r) { r.set('reject'); });
+      collect(true);
     });
     update();
-    asking = { card: append(card), taskId: q.task_id, update: update };
-    return asking;
+    pausing = { card: append(card), taskId: p.task_id, update: update };
+    return pausing;
+  }
+
+  // addDecided draws a decided step read-only, as history shows it, and
+  // returns its nodes.
+  function addDecided(p, decisions, reasons, answers) {
+    var nodes = [];
+    (p.items || []).forEach(function (it) {
+      if (it.kind === 'tool') {
+        nodes.push(addApproval({ name: it.name, args: it.args, subagent: it.subagent,
+          approved: decisions[it.key] === 'approve', reason: reasons[it.key] || '' }));
+      } else if (it.kind === 'questions') {
+        nodes.push(addAnswered({ questions: it.questions, answers: answers,
+          skipped: decisions[it.key] !== 'approve', subagent: it.subagent }));
+      }
+    });
+    return nodes;
   }
 
   // ---------- Composer ----------
@@ -253,17 +457,17 @@
     msg.disabled = sendBtn.disabled = state !== 'idle';
     sendBtn.hidden = state === 'streaming';
     stopBtn.hidden = state !== 'streaming';
-    msg.placeholder = asking ? 'Answer the questions above to continue' : placeholder;
-    if (asking) asking.update();
+    msg.placeholder = pausing ? 'Respond to the request above to continue' : placeholder;
+    if (pausing) pausing.update();
   }
 
-  // ready gives the composer back, unless the agent is waiting for answers:
-  // then only the question card takes input, as in kagent's own UI. focus
+  // ready gives the composer back, unless the agent is waiting on a paused
+  // step: then only its card takes input, as in kagent's own UI. focus
   // moves the focus there, after a live reply.
   function ready(focus) {
-    composer(asking ? 'disabled' : 'idle');
+    composer(pausing ? 'disabled' : 'idle');
     if (!focus) return;
-    var f = asking ? asking.card.querySelector('button.ask-choice, input') : msg;
+    var f = pausing ? pausing.card.querySelector('button.ask-choice:enabled, input:enabled') : msg;
     if (f) f.focus();
   }
 
@@ -286,7 +490,7 @@
   // ---------- Live reply ----------
 
   // UPSTREAM are the events that show kagent accepted the message.
-  var UPSTREAM = { state: 1, progress: 1, tool: 1, tool_result: 1, answer: 1, ask: 1 };
+  var UPSTREAM = { state: 1, progress: 1, tool: 1, tool_result: 1, answer: 1, pause: 1 };
 
   function onEvent(type, d) {
     if (!started && UPSTREAM[type] === 1) {
@@ -326,9 +530,9 @@
         open = last = null;
         setAgentText(agentBubble(), d.text);
         break;
-      case 'ask':
+      case 'pause':
         open = last = null;
-        addAsk(d);
+        addPause(d);
         break;
       case 'error':
         errored = true;
@@ -430,8 +634,9 @@
 
   async function send() {
     var text = msg.value.trim();
-    if (!text || ctrl || locked || polling || asking) return;
+    if (!text || ctrl || locked || polling || pausing) return;
     hideFeedback();
+    conflict = '';
     addUser(text);
     msg.value = '';
     updateCount();
@@ -442,20 +647,31 @@
     });
   }
 
-  // answer sends the answers to the question set q (null skips it), which
-  // then shows them read-only. If the portal refuses, the question comes back.
-  async function answer(q, answers) {
-    if (ctrl || locked || polling || !asking) return;
-    asking.card.remove();
-    asking = null;
-    var card = addAnswered({ questions: q.questions, answers: answers, skipped: !answers, subagent: q.subagent });
-    var body = { context_id: contextId, task_id: q.task_id };
+  // decide sends the decision on the paused step p, which then shows
+  // read-only. If the portal refuses the request, the card comes back as the
+  // user left it; if the step was decided or changed meanwhile (409), the
+  // conversation is reloaded.
+  async function decide(p, decisions, reasons, answers) {
+    if (ctrl || locked || polling || !pausing) return;
+    var live = pausing;
+    live.card.hidden = true;
+    pausing = null;
+    conflict = '';
+    var shown = addDecided(p, decisions, reasons, answers);
+    var body = { context_id: contextId, task_id: p.task_id, decisions: decisions };
+    if (Object.keys(reasons).length) body.reasons = reasons;
     if (answers) body.answers = answers;
-    else body.skip = true;
+    var back = false;
     await run(body, function () {
-      card.remove();
-      addAsk(q);
+      back = true;
+      shown.forEach(function (n) { n.remove(); });
+      live.card.hidden = false;
+      pausing = live;
     });
+    if (back) return;
+    live.card.remove();
+    // Refused as stale: the reloading transcript shows what kagent has.
+    if (conflict) shown.forEach(function (n) { n.remove(); });
   }
 
   // run posts body to the portal and renders the streamed reply. restore runs
@@ -466,6 +682,8 @@
     ctrl = new AbortController();
     var signal = ctrl.signal;
     var follow = false;  // kagent may still be running the turn
+    var reload = false;  // the conversation changed under a decision
+    var streamed = false; // the portal accepted the request (200)
     composer('streaming');
     try {
       var resp = await fetch(chatUrl, {
@@ -474,10 +692,23 @@
         body: JSON.stringify(body)
       });
       if (resp.status !== 200) {
+        // A decision that no longer fits the step: the server says why.
+        var why = '';
+        if (body.decisions && (resp.status === 409 || resp.status === 403)) why = (await resp.text()).trim();
+        if (resp.status === 409 && why && why !== 'cluster disconnected') {
+          conflict = why;
+          addNotice(why, 'warning');
+          reload = true;
+          return;
+        }
         restore();
-        httpError(resp.status);
+        // A 403 on a decision that isn't the CSRF check is kagent refusing
+        // access: show the server's message, not "Page expired".
+        if (resp.status === 403 && why && why !== 'invalid CSRF token') addError(why);
+        else httpError(resp.status);
         return;
       }
+      streamed = true;
       var reader = resp.body.getReader(), dec = new TextDecoder(), feed = parser();
       for (;;) {
         var r = await reader.read();
@@ -491,14 +722,20 @@
       } else {
         follow = errored && mayRun;
       }
+      // A decision whose reply failed may not have reached kagent: reload so
+      // a still-pending card comes back instead of the decided badges.
+      if (body.decisions && (errored || !gotDone)) reload = true;
     } catch (e) {
       if (signal.aborted) addNotice(STOPPED);
       else addError("Couldn't reach the portal. Check your connection and try again.");
       follow = true;
+      if (body.decisions && streamed && !signal.aborted) reload = true;
     } finally {
       ctrl = null;
       if (locked) {
         // session expired: stay disabled
+      } else if (reload) {
+        reloadTranscript();
       } else if (follow) {
         followTurn();
       } else {
@@ -513,7 +750,7 @@
   // maybeFeedback shows "How was this session?" after a live reply that
   // finished cleanly, once per conversation (remembered in sessionStorage).
   function maybeFeedback() {
-    if (!strip || !feedbackUrl || !gotDone || errored || asking) return;
+    if (!strip || !feedbackUrl || !gotDone || errored || pausing) return;
     var key = 'fb:' + contextId;
     try {
       if (sessionStorage.getItem(key)) return;
@@ -641,6 +878,17 @@
     setTimeout(loadTranscript, POLL_MS);
   }
 
+  // reloadTranscript re-fetches the conversation now, then follows it like
+  // followTurn while its last turn is running.
+  function reloadTranscript() {
+    composer('disabled');
+    if (!transcriptUrl) transcriptUrl = conversationUrl();
+    polling = true;
+    pollFails = 0;
+    lastBody = null;
+    loadTranscript();
+  }
+
   // stopFollowing gives the composer back without showing anything.
   function stopFollowing() {
     polling = unconfirmed = false;
@@ -672,10 +920,13 @@
           addNotice(it.text);
         } else if (it.kind === 'ask') {
           addAnswered(it);
+        } else if (it.kind === 'approval') {
+          addApproval(it);
         }
       });
     });
-    if (tr.pending) addAsk(tr.pending);
+    if (conflict) addNotice(conflict, 'warning');
+    if (tr.pending) addPause(tr.pending);
     if (tr.running) addNotice('kagent is still working on this reply…', 'working');
     log.scrollTop = atBottom ? log.scrollHeight : top;
     setTimeout(function () { log.removeAttribute('aria-busy'); }, 0);
