@@ -110,6 +110,26 @@ type UIConfig struct {
 	LoginHelp string `yaml:"login_help"`
 	// SupportEmail is a bare address shown as a mailto: link.
 	SupportEmail string `yaml:"support_email"`
+	// FeedbackURL is an external feedback form (https). When set, the
+	// "Give feedback" links open it instead of the built-in feedback page,
+	// and the chat's feedback strip is not shown.
+	FeedbackURL string `yaml:"feedback_url"`
+	// UsernamePlaceholder is the login form's username placeholder. Unset
+	// means DefaultUsernamePlaceholder; "" shows none. Read it through
+	// Placeholder.
+	UsernamePlaceholder *string `yaml:"username_placeholder"`
+}
+
+// DefaultUsernamePlaceholder is the login placeholder when
+// ui.username_placeholder is not set.
+const DefaultUsernamePlaceholder = "adminxyz"
+
+// Placeholder returns the login form's username placeholder.
+func (u UIConfig) Placeholder() string {
+	if u.UsernamePlaceholder == nil {
+		return DefaultUsernamePlaceholder
+	}
+	return *u.UsernamePlaceholder
 }
 
 // Site is one Rancher site.
@@ -266,6 +286,15 @@ func (c *Config) validate() error {
 		addr, err := mail.ParseAddress(e)
 		if err != nil || addr.Name != "" || addr.Address != e {
 			return fmt.Errorf("ui.support_email %q must be a bare email address", e)
+		}
+	}
+	if p := c.UI.Placeholder(); utf8.RuneCountInString(p) > 100 || strings.ContainsAny(p, "\r\n") {
+		return errors.New("ui.username_placeholder must be a single line of at most 100 characters")
+	}
+	if f := c.UI.FeedbackURL; f != "" {
+		u, err := url.Parse(f)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(f, " \t\r\n") || len(f) > 2048 {
+			return fmt.Errorf("ui.feedback_url %q must be an absolute https:// URL", f)
 		}
 	}
 	for _, f := range []struct{ name, v string }{

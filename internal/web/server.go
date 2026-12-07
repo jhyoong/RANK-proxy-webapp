@@ -103,7 +103,8 @@ func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *s
 	// Through a closure so a clock swapped in after build is used.
 	s.fbLim = ratelimit.New(feedbackPerHour, time.Hour, func() time.Time { return s.now() })
 	funcs := template.FuncMap{"principal": principalOf, "esc": url.PathEscape, "rfc3339": rfc3339, "rancherURL": s.rancherURL,
-		"ratingLabels": func() []string { return ratingLabels }, "add": func(a, b int) int { return a + b }}
+		"ratingLabels": func() []string { return ratingLabels }, "add": func(a, b int) int { return a + b },
+		"feedbackLink": newFeedbackLink}
 	for _, p := range []string{"login", "home", "cluster", "loggedout", "feedback"} {
 		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+p+".html")
 		if err != nil {

@@ -257,12 +257,20 @@ func TestUI_Valid(t *testing.T) {
 
 func TestUI_Invalid(t *testing.T) {
 	cases := map[string]string{
-		"bad level":        "banner_level: loud",
-		"name and address": `support_email: "Jane <j@example.com>"`,
-		"not an address":   "support_email: nope",
-		"long banner":      "banner: " + strings.Repeat("a", 301),
-		"long help":        "login_help: " + strings.Repeat("a", 2001),
-		"banner newline":   `banner: "one\ntwo"`,
+		"bad level":           "banner_level: loud",
+		"name and address":    `support_email: "Jane <j@example.com>"`,
+		"not an address":      "support_email: nope",
+		"long banner":         "banner: " + strings.Repeat("a", 301),
+		"long help":           "login_help: " + strings.Repeat("a", 2001),
+		"banner newline":      `banner: "one\ntwo"`,
+		"feedback http":       "feedback_url: http://wiki.example/form",
+		"feedback relative":   "feedback_url: /form",
+		"feedback no host":    "feedback_url: https:///form",
+		"feedback userinfo":   "feedback_url: https://u:p@wiki.example/form",
+		"feedback js":         "feedback_url: javascript:alert(1)",
+		"feedback space":      `feedback_url: "https://wiki.example/a b"`,
+		"long placeholder":    "username_placeholder: " + strings.Repeat("a", 101),
+		"placeholder newline": `username_placeholder: "a\nb"`,
 	}
 	for name, line := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -270,5 +278,35 @@ func TestUI_Invalid(t *testing.T) {
 				t.Fatalf("expected error for %q", name)
 			}
 		})
+	}
+}
+
+func TestUI_UsernamePlaceholder(t *testing.T) {
+	cases := map[string]struct{ yaml, want string }{
+		"unset":  {"", DefaultUsernamePlaceholder},
+		"empty":  {"ui:\n  username_placeholder: \"\"\n", ""},
+		"custom": {"ui:\n  username_placeholder: opsuser\n", "opsuser"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c, err := Load(writeConfig(t, minimal+tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.UI.Placeholder(); got != tc.want {
+				t.Fatalf("placeholder %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUI_FeedbackURL(t *testing.T) {
+	const u = "https://wiki.example/pages/viewpage.action?pageId=123&x=y"
+	c, err := Load(writeConfig(t, minimal+"ui:\n  feedback_url: \""+u+"\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UI.FeedbackURL != u {
+		t.Fatalf("feedback_url %q", c.UI.FeedbackURL)
 	}
 }

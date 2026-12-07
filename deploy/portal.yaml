@@ -68,6 +68,16 @@ data:
       # Support contact (bare address) shown on the login page, the unavailable
       # screen, error messages and the user menu, as a mailto: link.
       support_email: ""
+      # Placeholder shown in the login form's username field, so users know
+      # which account to sign in with. One line, max 100 characters. Remove the
+      # line for the default (adminxyz); set "" to show no placeholder.
+      username_placeholder: adminxyz
+      # External feedback form (an absolute https:// URL, e.g. a Confluence form).
+      # Empty: the built-in feedback page and the chat's "How was this session?"
+      # strip, each submission logged as a feedback event. Set: the "Give
+      # feedback" links open this URL in a new tab, /feedback redirects to it,
+      # the chat strip is hidden and nothing is logged.
+      feedback_url: ""
     sites:
       - name: <site-1-name>
         url: https://<rancher-site-1-host>

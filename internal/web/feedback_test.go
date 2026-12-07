@@ -370,3 +370,62 @@ func TestFeedback_OversizedFormIs413(t *testing.T) {
 		t.Fatalf("logged %d events", n)
 	}
 }
+
+const fbExternal = "https://wiki.example/forms/feedback?a=1&b=2"
+
+// newFBExternal is a logged-in harness with ui.feedback_url set.
+func newFBExternal(t *testing.T) fbHarness {
+	t.Helper()
+	f := newFB(t)
+	f.srv.cfg.UI.FeedbackURL = fbExternal
+	return f
+}
+
+func TestFeedbackExternal_LinksPointAtURL(t *testing.T) {
+	f := newFBExternal(t)
+	f.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady}
+	for _, path := range []string{"/home", "/clusters/site-1/c-abc12?c=" + fbConv} {
+		body := f.do("GET", path, nil, f.cookie).Body.String()
+		want := `<a href="https://wiki.example/forms/feedback?a=1&amp;b=2" target="_blank" rel="noopener">Give feedback</a>`
+		if n := strings.Count(body, want); n != 2 {
+			t.Errorf("%s: %d external links (footer + menu), want 2", path, n)
+		}
+		if strings.Contains(body, "/feedback?source=") || strings.Contains(body, "data-feedback-link") {
+			t.Errorf("%s: still has a built-in feedback link", path)
+		}
+	}
+}
+
+func TestFeedbackExternal_NoChatStrip(t *testing.T) {
+	f := newFBExternal(t)
+	f.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady}
+	body := f.do("GET", "/clusters/site-1/c-abc12", nil, f.cookie).Body.String()
+	if strings.Contains(body, `id="feedback-strip"`) {
+		t.Error("strip rendered in external mode")
+	}
+	if !strings.Contains(body, `data-feedback-url=""`) {
+		t.Error("chat panel feedback URL not empty")
+	}
+}
+
+func TestFeedbackExternal_GetRedirects(t *testing.T) {
+	f := newFBExternal(t)
+	for name, c := range map[string]*http.Cookie{"signed in": f.cookie, "signed out": nil} {
+		rr := f.do("GET", "/feedback?source=footer&from=/home", nil, c)
+		if rr.Code != http.StatusFound || rr.Header().Get("Location") != fbExternal {
+			t.Errorf("%s: code %d location %q", name, rr.Code, rr.Header().Get("Location"))
+		}
+	}
+}
+
+func TestFeedbackExternal_PostIs404(t *testing.T) {
+	f := newFBExternal(t)
+	for _, api := range []bool{false, true} {
+		if rr := f.post(url.Values{"rating": {"4"}}, api); rr.Code != http.StatusNotFound {
+			t.Errorf("api=%v: code %d", api, rr.Code)
+		}
+	}
+	if n := len(f.events(t)); n != 0 {
+		t.Fatalf("logged %d events", n)
+	}
+}

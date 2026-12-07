@@ -22,7 +22,7 @@ may define "crumbs" as <li> items after the brand. */}}
     <div class="user-menu-panel">
       <p class="user-menu-who">Signed in as <strong>{{.Username}}</strong></p>
       {{with $.UI.SupportEmail}}<p>Support: <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p>Need help? Contact your platform team.</p>{{end}}
-      <p><a data-feedback-link href="/feedback?source=menu&amp;from={{$.FeedbackFrom | urlquery}}" target="_blank" rel="noopener">Give feedback</a></p>
+      <p>{{template "feedback-link" (feedbackLink $ "menu")}}</p>
       <form method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <button type="submit" class="btn">Sign out</button>
@@ -33,9 +33,13 @@ may define "crumbs" as <li> items after the brand. */}}
   {{end}}
 </header>
 <main>{{template "content" .}}</main>
-{{if .Session}}<footer class="site-footer"><a data-feedback-link href="/feedback?source=footer&amp;from={{.FeedbackFrom | urlquery}}" target="_blank" rel="noopener">Give feedback</a></footer>{{end}}
+{{if .Session}}<footer class="site-footer">{{template "feedback-link" (feedbackLink . "footer")}}</footer>{{end}}
 </body>
 </html>{{end}}
+
+{{/* "Give feedback": the external form when ui.feedback_url is set (no
+data-feedback-link, so chat.js leaves it alone), else the built-in page. */}}
+{{define "feedback-link"}}{{if .External}}<a href="{{.External}}" target="_blank" rel="noopener">Give feedback</a>{{else}}<a data-feedback-link href="/feedback?source={{.Source}}&amp;from={{.From | urlquery}}" target="_blank" rel="noopener">Give feedback</a>{{end}}{{end}}
 
 {{define "bare"}}{{template "head" .}}
 <body class="bare">
