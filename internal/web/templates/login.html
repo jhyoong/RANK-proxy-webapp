@@ -1,24 +1,29 @@
 {{template "bare" .}}
 {{define "content"}}
-<div class="split-login">
-  <section class="split-brand">
-    <h1 class="brand-name">kagent portal</h1>
-    <p class="tagline">AI assistant for Rancher-managed clusters</p>
+{{with .UI.Banner}}<div class="banner banner-{{$.UI.BannerLevel}}" role="status">{{.}}</div>{{end}}
+<div class="login">
+  <section class="login-intro">
+    <p class="brand">{{template "mark"}}<span class="brand-name">kagent portal</span></p>
+    <h1>Ask about your clusters in plain language</h1>
+    <p class="lede">kagent is an AI assistant for Rancher-managed clusters. It looks things up for you and explains what it finds, and it asks before it changes anything.</p>
+    <figure class="example">
+      <figcaption>For example</figcaption>
+      <p class="example-q">Why does my app keep restarting?</p>
+      <p class="example-a">It ran out of memory 4 times in the last hour. Its limit is 256 MiB and it peaks around 300 MiB. Raising the limit to 512 MiB should stop the restarts.</p>
+    </figure>
     {{with .Help}}<div class="login-help">{{range .}}<p>{{range .}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>{{end}}</div>{{end}}
-    <p class="split-footer">Need help? {{with .UI.SupportEmail}}<a href="mailto:{{.}}">{{.}}</a>{{else}}Contact your platform team.{{end}}</p>
   </section>
-  <section class="split-form">
-    {{with .UI.Banner}}<div class="banner banner-{{$.UI.BannerLevel}}" role="status">{{.}}</div>{{end}}
-    <form method="post" action="/login" class="login-form">
-      <h2>Sign in</h2>
-      {{if .Expired}}<p class="notice" role="status">Your session has expired. Please sign in again.</p>{{end}}
-      {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
-      <label for="username">Username</label>
-      <input id="username" name="username" autocomplete="username" value="{{.Username}}"{{with .UI.Placeholder}} placeholder="{{.}}"{{end}} required autofocus>
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <button type="submit" class="btn btn-primary">Sign in</button>
-    </form>
-  </section>
+  <form method="post" action="/login" class="login-form">
+    <h2>Sign in</h2>
+    <p class="login-sub">Use the username and password you use for Rancher.</p>
+    {{if .Expired}}<p class="notice" role="status">Your session has expired. Please sign in again.</p>{{end}}
+    {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" value="{{.Username}}"{{with .UI.Placeholder}} placeholder="{{.}}"{{end}} required autofocus>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit" class="btn btn-primary">Sign in</button>
+    <p class="login-foot">Need help? {{with .UI.SupportEmail}}<a href="mailto:{{.}}">{{.}}</a>{{else}}Contact your platform team.{{end}}</p>
+  </form>
 </div>
 {{end}}

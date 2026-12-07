@@ -313,7 +313,7 @@ func TestClusterPage_FeedbackStripMarkup(t *testing.T) {
 	f := newFB(t)
 	f.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady}
 	body := f.do("GET", "/clusters/site-1/c-abc12", nil, f.cookie).Body.String()
-	logEnd := strings.Index(body, `<div id="log" aria-live="polite"></div>`)
+	logEnd := strings.Index(body, `<div id="log" aria-live="polite">`)
 	strip := strings.Index(body, `id="feedback-strip"`)
 	composer := strings.Index(body, `class="composer"`)
 	if logEnd < 0 || strip < logEnd || composer < strip {

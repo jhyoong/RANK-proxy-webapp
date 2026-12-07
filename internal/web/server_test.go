@@ -31,7 +31,7 @@ import (
 
 const principal = "activedirectory_user://CN=Test User (Admin), OU=Example Admins,DC=example,DC=com"
 
-const wantCSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+const wantCSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 type stubAuthn struct {
 	result      auth.Result
@@ -623,7 +623,7 @@ func TestHome_ListsClusters(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("status %d", rr.Code)
 	}
-	for _, want := range []string{"prod-east", "dev-west", "prod-south", "Active", "Disconnected",
+	for _, want := range []string{"prod-east", "dev-west", "prod-south", "Ask kagent", "Offline",
 		`href="/clusters/site-1/c-abc12"`, "Refresh"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("home missing %q", want)
@@ -1517,7 +1517,7 @@ func TestCluster_ReadyHasChatPanel(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		body := hs.do("GET", "/clusters/site-1/c-abc12", nil, c).Body.String()
 		for _, want := range []string{`id="chat"`, `data-chat-url="/clusters/site-1/c-abc12/chat"`, `id="log"`, `<textarea id="msg" maxlength="8192"`,
-			`id="send"`, `id="stop"`, `id="count"`, `href="/clusters/site-1/c-abc12">+ New conversation</a>`, `data-cluster-name="prod-east"`,
+			`id="send"`, `id="stop"`, `id="count"`, `<a class="btn btn-new" href="/clusters/site-1/c-abc12">`, `New conversation</a>`, `class="starter"`, `data-cluster-name="prod-east"`,
 			`data-max-duration-ms="1800000"`, `<script src="/static/markdown.js" defer></script>`, `<script src="/static/chat.js" defer></script>`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("page missing %q", want)
@@ -2152,7 +2152,7 @@ func TestCluster_Unavailable(t *testing.T) {
 			for _, want := range []string{"kagent isn't available on this cluster",
 				"It may not be installed, may not be running, or your account may not have access to it.",
 				`Contact the platform team at <a href="mailto:platform@example.com">platform@example.com</a>`,
-				"Reference: " + string(oc) + " · prod-east", "← Back to clusters", `href="/home"`} {
+				"Reference: " + string(oc) + " · prod-east", ">Back to clusters</a>", `href="/home"`} {
 				if !strings.Contains(body, want) {
 					t.Errorf("body missing %q", want)
 				}
@@ -2199,7 +2199,7 @@ func TestCluster_ReadyRendersSidebar(t *testing.T) {
 	c := hs.login(t)
 
 	body := hs.do("GET", "/clusters/site-1/c-abc12?c="+convB, nil, c).Body.String()
-	for _, want := range []string{`<ul id="convs">`, "Conversations on this cluster are shared with everyone who can use kagent here.",
+	for _, want := range []string{`<ul id="convs">`, "Everyone who can use kagent on this cluster sees these conversations.",
 		`<a href="?c=` + convA + `" data-updated="2026-11-20T10:30:00Z">Pods &lt;not&gt; ready</a>`,
 		`<a href="?c=` + convB + `" data-updated="" aria-current="page">Ingress 502</a>`,
 		`data-transcript-url="/clusters/site-1/c-abc12/conversations/` + convB + `"`,
@@ -2207,6 +2207,12 @@ func TestCluster_ReadyRendersSidebar(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
 		}
+	}
+	if strings.Contains(body, `class="starter"`) {
+		t.Fatal("starter questions shown on a resumed conversation")
+	}
+	if strings.Contains(body, `class="site-footer"`) {
+		t.Fatal("chat page has the site footer; its feedback link is in the sidebar")
 	}
 	if strings.Count(body, `aria-current="page"`) != 2 { // crumb + current conversation
 		t.Fatalf("aria-current count %d", strings.Count(body, `aria-current="page"`))
@@ -2392,5 +2398,48 @@ func TestLogin_UsernamePlaceholder(t *testing.T) {
 				t.Fatalf("username input %s lacks %s", input, tc.want)
 			}
 		})
+	}
+}
+
+func TestGroupBySite(t *testing.T) {
+	row := func(site, name string) clusters.Row {
+		return clusters.Row{Site: site, Cluster: rancher.Cluster{ID: name, DisplayName: name}}
+	}
+	got := groupBySite([]clusters.Row{row("a", "1"), row("a", "2"), row("b", "3")})
+	if len(got) != 2 || got[0].Site != "a" || len(got[0].Rows) != 2 || got[1].Site != "b" || len(got[1].Rows) != 1 {
+		t.Fatalf("groups %+v", got)
+	}
+	if groupBySite(nil) != nil {
+		t.Fatal("no rows must give no groups")
+	}
+}
+
+func TestInitial(t *testing.T) {
+	for in, want := range map[string]string{"jdoe": "J", "émile": "É", "": ""} {
+		if got := initial(in); got != want {
+			t.Errorf("initial(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestStatic_FontsCachedWithType(t *testing.T) {
+	hs := newHarness(t, true)
+	rr := hs.do("GET", "/static/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2", nil, nil)
+	if rr.Code != 200 || rr.Header().Get("Content-Type") != "font/woff2" {
+		t.Fatalf("code %d type %q", rr.Code, rr.Header().Get("Content-Type"))
+	}
+	if cc := rr.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("font Cache-Control %q", cc)
+	}
+	if cc := hs.do("GET", "/static/style.css", nil, nil).Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("stylesheet Cache-Control %q", cc)
+	}
+}
+
+func TestHome_GroupedBySite(t *testing.T) {
+	hs := newHarness(t, true)
+	body := hs.do("GET", "/home", nil, hs.login(t)).Body.String()
+	if n := strings.Count(body, `<section class="site"`); n < 2 {
+		t.Fatalf("site sections %d, want one per site", n)
 	}
 }
