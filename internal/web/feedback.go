@@ -80,7 +80,25 @@ func conversationOf(from string) string {
 	return ""
 }
 
+// feedbackLink is a "Give feedback" link in the page shell: External is
+// ui.feedback_url when set; otherwise Source and From build the built-in
+// page's URL.
+type feedbackLink struct {
+	External, Source, From string
+}
+
+func newFeedbackLink(d pageData, source string) feedbackLink {
+	return feedbackLink{External: d.UI.FeedbackURL, Source: source, From: d.FeedbackFrom}
+}
+
+// GET /feedback redirects there when ui.feedback_url is set, so bookmarks
+// of the built-in page keep working; POST /feedback is then 404, so
+// feedback never ends up split between the log and the external form.
 func (s *server) feedbackPage(w http.ResponseWriter, r *http.Request) {
+	if ext := s.cfg.UI.FeedbackURL; ext != "" {
+		http.Redirect(w, r, ext, http.StatusFound)
+		return
+	}
 	sess, ok := s.current(r)
 	if !ok {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -95,6 +113,10 @@ func (s *server) feedbackPage(w http.ResponseWriter, r *http.Request) {
 // form, answers with a page) or from the chat strip (CSRF in X-CSRF-Token,
 // answers with a bare status code), and logs it as one feedback event.
 func (s *server) feedbackSubmit(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.UI.FeedbackURL != "" {
+		http.NotFound(w, r)
+		return
+	}
 	api := r.Header.Get("X-CSRF-Token") != ""
 	sess, ok := s.current(r)
 	if !ok {

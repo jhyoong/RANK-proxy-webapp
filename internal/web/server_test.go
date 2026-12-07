@@ -2363,3 +2363,34 @@ func TestChat_ExpiredCodeEndsSession(t *testing.T) {
 		t.Fatalf("logout calls %d", n)
 	}
 }
+
+func TestLogin_UsernamePlaceholder(t *testing.T) {
+	empty, custom := "", "opsuser"
+	cases := map[string]struct {
+		set  *string
+		want string // "" means no placeholder attribute on the username input
+	}{
+		"default": {nil, `placeholder="adminxyz"`},
+		"custom":  {&custom, `placeholder="opsuser"`},
+		"none":    {&empty, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			hs := newHarness(t, true)
+			hs.srv.cfg.UI.UsernamePlaceholder = tc.set
+			body := hs.do("GET", "/", nil, nil).Body.String()
+			start := strings.Index(body, `<input id="username"`)
+			if start < 0 {
+				t.Fatal("no username input")
+			}
+			input := body[start : start+strings.Index(body[start:], ">")]
+			if tc.want == "" {
+				if strings.Contains(input, "placeholder") {
+					t.Fatalf("unexpected placeholder: %s", input)
+				}
+			} else if !strings.Contains(input, tc.want) {
+				t.Fatalf("username input %s lacks %s", input, tc.want)
+			}
+		})
+	}
+}

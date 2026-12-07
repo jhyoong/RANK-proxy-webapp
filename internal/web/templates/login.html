@@ -14,7 +14,7 @@
       {{if .Expired}}<p class="notice" role="status">Your session has expired. Please sign in again.</p>{{end}}
       {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
       <label for="username">Username</label>
-      <input id="username" name="username" autocomplete="username" value="{{.Username}}" required autofocus>
+      <input id="username" name="username" autocomplete="username" value="{{.Username}}"{{with .UI.Placeholder}} placeholder="{{.}}"{{end}} required autofocus>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button type="submit" class="btn btn-primary">Sign in</button>
