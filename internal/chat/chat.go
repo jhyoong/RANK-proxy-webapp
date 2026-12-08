@@ -153,11 +153,11 @@ type next struct {
 	err error
 }
 
-// Send relays text to the agent on row's cluster and emits the reply. With a
+// Send relays text to agent on row's cluster and emits the reply. With a
 // non-nil resume it decides a paused step instead, and text is
 // ignored. It always emits exactly one done, last, and returns only after the
 // upstream body is closed and its reader goroutine has exited.
-func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *Resume, emit func(Out)) {
+func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, principal, text, contextID string, resume *Resume, emit func(Out)) {
 	r := &reply{start: s.now()}
 	defer func() {
 		if r.errMsg != "" {
@@ -173,7 +173,7 @@ func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row cluster
 			State: r.state, TaskID: r.taskID, FirstEventMs: r.firstEvent.Milliseconds(),
 			TotalMs: total.Milliseconds(), Events: r.events,
 		}})
-		args := []any{"event", "chat", "resume", resume != nil, "site", row.Site, "cluster", row.ID, "principal", principal,
+		args := []any{"event", "chat", "resume", resume != nil, "site", row.Site, "cluster", row.ID, "agent", agent.String(), "principal", principal,
 			"context_id", contextID, "task_id", r.taskID, "http_code", r.httpCode,
 			"first_event_ms", r.firstEvent.Milliseconds(), "total_ms", total.Milliseconds(),
 			"events", r.events, "result", r.result}
@@ -201,7 +201,7 @@ func (s *Service) Send(ctx context.Context, sites []auth.SiteResult, row cluster
 	if resume != nil {
 		req = a2a.DecideRequest(contextID, resume.TaskID, resume.Pause, resume.Choices, resume.Answers)
 	}
-	body, err := c.PostStream(rctx, bearer, a2a.Path(row.ID, s.kagent), req, s.cfg.IdleTimeout)
+	body, err := c.PostStream(rctx, bearer, a2a.Path(row.ID, s.kagent, agent), req, s.cfg.IdleTimeout)
 	if err != nil {
 		s.preStreamError(ctx, rctx, row.Site, err, r)
 		return

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jhyoong/RANK-proxy-webapp/internal/auth"
+	"github.com/jhyoong/RANK-proxy-webapp/internal/config"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/rancher"
 )
 
@@ -18,13 +20,16 @@ const (
 	OutcomeDisconnected Outcome = "disconnected"
 	OutcomeNoAccess     Outcome = "no-access"
 	OutcomeNotInstalled Outcome = "not-installed"
-	OutcomeNotRunning   Outcome = "not-running"
-	OutcomeUnreachable  Outcome = "unreachable"
-	OutcomeDenied       Outcome = "denied"
-	OutcomeExpired      Outcome = "expired"
-	OutcomeBadCard      Outcome = "bad-card"
-	OutcomeUnexpected   Outcome = "unexpected"
-	OutcomeCheckFailed  Outcome = "check-failed"
+	// OutcomeAgentNotFound: kagent runs, but has no such agent. Only for an
+	// agent other than the configured default.
+	OutcomeAgentNotFound Outcome = "agent-not-found"
+	OutcomeNotRunning    Outcome = "not-running"
+	OutcomeUnreachable   Outcome = "unreachable"
+	OutcomeDenied        Outcome = "denied"
+	OutcomeExpired       Outcome = "expired"
+	OutcomeBadCard       Outcome = "bad-card"
+	OutcomeUnexpected    Outcome = "unexpected"
+	OutcomeCheckFailed   Outcome = "check-failed"
 )
 
 // CheckResult is the outcome of a two-step kagent access check.
@@ -41,13 +46,21 @@ type CheckResult struct {
 	Error       string // short technical detail for the logs
 }
 
+// kagentAgentNotFound reports whether a card 404 body is kagent's own answer
+// for an agent it doesn't serve ("Agent <ns>/<name> not found", plain text,
+// from its A2A mux), as opposed to Rancher's or Kubernetes' 404 for a
+// missing service.
+func kagentAgentNotFound(body string, agent config.AgentRef) bool {
+	return strings.HasPrefix(strings.TrimSpace(body), "Agent "+agent.String()+" not found")
+}
+
 func expiredMsg(site string) string {
 	return fmt.Sprintf("Your session on %s has expired: log in again", site)
 }
 
-// Check runs the permission check, then the agent card fetch, as the user.
-// Results are never cached.
-func (s *Service) Check(ctx context.Context, sites []auth.SiteResult, row Row, principal string) CheckResult {
+// Check runs the permission check, then the card fetch for agent, as the
+// user. Results are never cached.
+func (s *Service) Check(ctx context.Context, sites []auth.SiteResult, row Row, principal string, agent config.AgentRef) CheckResult {
 	var res CheckResult
 	var rancherBody string
 	defer func() {
@@ -55,7 +68,7 @@ func (s *Service) Check(ctx context.Context, sites []auth.SiteResult, row Row, p
 		if res.SSARAllowed != nil {
 			allowed = fmt.Sprint(*res.SSARAllowed)
 		}
-		args := []any{"event", "cluster_check", "site", row.Site, "cluster", row.ID, "principal", principal,
+		args := []any{"event", "cluster_check", "site", row.Site, "cluster", row.ID, "principal", principal, "agent", agent.String(),
 			"ssar_allowed", allowed, "ssar_ms", res.SSARLatency.Milliseconds(),
 			"ssar_reason", res.SSARReason, "ssar_http_code", res.SSARCode,
 			"card_http_code", res.CardCode, "card_ms", res.CardLatency.Milliseconds(), "result", string(res.Outcome),
@@ -117,7 +130,7 @@ func (s *Service) Check(ctx context.Context, sites []auth.SiteResult, row Row, p
 	}
 
 	start = time.Now()
-	card, err := c.AgentCard(ctx, bearer, row.ID, s.kagent.Namespace, s.kagent.Service, s.kagent.AgentNamespace, s.kagent.AgentName)
+	card, err := c.AgentCard(ctx, bearer, row.ID, s.kagent.Namespace, s.kagent.Service, agent.Namespace, agent.Name)
 	res.CardLatency = time.Since(start)
 	if err == nil {
 		res.CardCode = 200
@@ -136,6 +149,9 @@ func (s *Service) Check(ctx context.Context, sites []auth.SiteResult, row Row, p
 		switch se.Code {
 		case 404:
 			res.Outcome, res.Message = OutcomeNotInstalled, "kagent or the agent isn't installed on this cluster"
+			if agent != s.kagent.Default() && kagentAgentNotFound(se.Body, agent) {
+				res.Outcome, res.Message = OutcomeAgentNotFound, "This agent isn't available on this cluster"
+			}
 		case 503:
 			res.Outcome, res.Message = OutcomeNotRunning, "kagent is installed but not running"
 		case 502:

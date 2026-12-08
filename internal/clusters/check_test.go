@@ -35,7 +35,7 @@ func checkSetup(t *testing.T, timeout time.Duration, c ranchertest.FakeCluster) 
 
 func TestCheck_Ready(t *testing.T) {
 	e, f, row := checkSetup(t, 5*time.Second, cl("c-1", "one"))
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "ready" || r.Message != "kagent is ready" || r.Card == nil || r.Card.Name == "" ||
 		r.SSARAllowed == nil || !*r.SSARAllowed || r.CardCode != 200 {
 		t.Fatalf("%+v", r)
@@ -48,7 +48,7 @@ func TestCheck_Ready(t *testing.T) {
 func TestCheck_Disconnected(t *testing.T) {
 	e, f, row := checkSetup(t, 5*time.Second, cl("c-1", "one"))
 	row.Connected = false
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "disconnected" || r.Message != "Cluster is disconnected in Rancher" {
 		t.Fatalf("%+v", r)
 	}
@@ -61,7 +61,7 @@ func TestCheck_NoAccess(t *testing.T) {
 	c := cl("c-1", "one")
 	c.Deny = map[string]bool{"jdoe": true}
 	e, f, row := checkSetup(t, 5*time.Second, c)
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "no-access" || r.Message != "You don't have kagent access on this cluster" ||
 		r.SSARAllowed == nil || *r.SSARAllowed || r.SSARReason == "" {
 		t.Fatalf("%+v", r)
@@ -87,7 +87,7 @@ func TestCheck_CardCodes(t *testing.T) {
 		c := cl("c-1", "one")
 		c.CardStatus = tc.code
 		e, _, row := checkSetup(t, 5*time.Second, c)
-		r := e.svc.Check(context.Background(), e.sites, row, principal)
+		r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 		if r.Outcome != tc.want || r.Message != tc.msg || r.CardCode != tc.code {
 			t.Errorf("%d: %+v", tc.code, r)
 		}
@@ -98,7 +98,7 @@ func TestCheck_BadCard(t *testing.T) {
 	c := cl("c-1", "one")
 	c.CardBody = "<html>"
 	e, _, row := checkSetup(t, 5*time.Second, c)
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "bad-card" || r.Message != "Unexpected agent card format" || r.CardCode != 200 {
 		t.Fatalf("%+v", r)
 	}
@@ -108,7 +108,7 @@ func TestCheck_SSARError(t *testing.T) {
 	c := cl("c-1", "one")
 	c.SSARStatus = 500
 	e, f, row := checkSetup(t, 5*time.Second, c)
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "check-failed" || r.SSARCode != 500 || r.SSARAllowed != nil ||
 		!strings.HasPrefix(r.Message, "Permission check failed: ") {
 		t.Fatalf("%+v", r)
@@ -122,7 +122,7 @@ func TestCheck_SSAR401Expired(t *testing.T) {
 	c := cl("c-1", "one")
 	c.SSARStatus = 401
 	e, f, row := checkSetup(t, 5*time.Second, c)
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "expired" || r.SSARCode != 401 || !strings.Contains(r.Message, "site-1") || f.CardCalls() != 0 {
 		t.Fatalf("%+v", r)
 	}
@@ -133,7 +133,7 @@ func TestCheck_CardHangsTimesOut(t *testing.T) {
 	c.CardDelay = 2 * time.Second
 	e, _, row := checkSetup(t, 200*time.Millisecond, c)
 	start := time.Now()
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "unreachable" || r.CardCode != 0 || time.Since(start) > time.Second {
 		t.Fatalf("%+v after %v", r, time.Since(start))
 	}
@@ -142,7 +142,7 @@ func TestCheck_CardHangsTimesOut(t *testing.T) {
 func TestCheck_SiteNotLoggedIn(t *testing.T) {
 	e, f, row := checkSetup(t, 5*time.Second, cl("c-1", "one"))
 	e.sites[0].Status = auth.StatusRejected
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	if r.Outcome != "expired" || !strings.Contains(r.Message, "site-1") || f.SSARCalls() != 0 {
 		t.Fatalf("%+v", r)
 	}
@@ -150,7 +150,7 @@ func TestCheck_SiteNotLoggedIn(t *testing.T) {
 
 func TestCheck_LogFields(t *testing.T) {
 	e, _, row := checkSetup(t, 5*time.Second, cl("c-1", "one"))
-	e.svc.Check(context.Background(), e.sites, row, principal)
+	e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	out := e.logs.String()
 	i := strings.Index(out, `"event":"cluster_check"`)
 	if i < 0 {
@@ -181,7 +181,7 @@ func checkLine(t *testing.T, logs *syncBuf) map[string]any {
 
 func TestCheck_LogParity(t *testing.T) {
 	e, _, row := checkSetup(t, 5*time.Second, cl("c-1", "one"))
-	r := e.svc.Check(context.Background(), e.sites, row, principal)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	m := checkLine(t, e.logs)
 	for _, k := range []string{"ssar_reason", "ssar_http_code", "error"} {
 		if _, ok := m[k]; !ok {
@@ -195,12 +195,49 @@ func TestCheck_LogParity(t *testing.T) {
 	c := cl("c-2", "two")
 	c.SSARStatus = 500
 	e, _, row = checkSetup(t, 5*time.Second, c)
-	r = e.svc.Check(context.Background(), e.sites, row, principal)
+	r = e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default())
 	m = checkLine(t, e.logs)
 	if m["ssar_http_code"] != float64(500) || m["error"] != r.Error || r.Error == "" {
 		t.Errorf("ssar failure fields = %v", m)
 	}
 	if _, ok := m["card_name"]; ok {
 		t.Errorf("card_name logged without a card: %v", m)
+	}
+}
+
+func TestCheck_ChosenAgent(t *testing.T) {
+	c := cl("c-1", "one")
+	c.Agents = []ranchertest.FakeAgent{{Namespace: "kagent", Name: "test-agent"}, {Namespace: "team-a", Name: "db-agent"}}
+	e, f, row := checkSetup(t, 5*time.Second, c)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, config.AgentRef{Namespace: "team-a", Name: "db-agent"})
+	if r.Outcome != clusters.OutcomeReady {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.HasSuffix(f.LastCardPath(), "/proxy/api/a2a/team-a/db-agent/.well-known/agent-card.json") {
+		t.Fatalf("card path = %s", f.LastCardPath())
+	}
+	if !strings.Contains(e.logs.String(), `"agent":"team-a/db-agent"`) {
+		t.Fatalf("log lacks agent: %s", e.logs)
+	}
+}
+
+// A 404 from kagent for a chosen (non-default) agent is agent-not-found; a
+// 404 from Rancher (no kagent service) stays not-installed, and so does any
+// 404 for the default agent.
+func TestCheck_AgentNotFound(t *testing.T) {
+	c := cl("c-1", "one")
+	c.Agents = []ranchertest.FakeAgent{{Namespace: "kagent", Name: "other"}}
+	e, _, row := checkSetup(t, 5*time.Second, c)
+	r := e.svc.Check(context.Background(), e.sites, row, principal, config.AgentRef{Namespace: "team-a", Name: "gone"})
+	if r.Outcome != clusters.OutcomeAgentNotFound || r.Message != "This agent isn't available on this cluster" {
+		t.Fatalf("%+v", r)
+	}
+	if r := e.svc.Check(context.Background(), e.sites, row, principal, kagentCfg.Default()); r.Outcome != clusters.OutcomeNotInstalled {
+		t.Fatalf("default agent: %+v", r)
+	}
+	c.Agents, c.CardStatus = nil, 404
+	e, _, row = checkSetup(t, 5*time.Second, c)
+	if r := e.svc.Check(context.Background(), e.sites, row, principal, config.AgentRef{Namespace: "team-a", Name: "gone"}); r.Outcome != clusters.OutcomeNotInstalled {
+		t.Fatalf("rancher 404: %+v", r)
 	}
 }

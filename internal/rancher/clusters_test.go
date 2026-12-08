@@ -396,3 +396,87 @@ func TestAgentCard_ClusterIDEscaped(t *testing.T) {
 		t.Fatalf("path = %q", got)
 	}
 }
+
+func TestListAgents_OK(t *testing.T) {
+	f := newFake()
+	f.Clusters = []ranchertest.FakeCluster{{ID: "c-abc12", State: "active", Agents: []ranchertest.FakeAgent{
+		{Namespace: "kagent", Name: "k8s-agent", Description: "Kubernetes expert"},
+		{Namespace: "team-a", Name: "db-agent", Description: "Databases", NotReady: true},
+	}}}
+	c, bearer := accessSetup(t, f)
+	got, err := c.ListAgents(context.Background(), bearer, "c-abc12", "kagent", "http:kagent-controller:8083")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []rancher.AgentInfo{
+		{Namespace: "kagent", Name: "k8s-agent", Description: "Kubernetes expert", Ready: true},
+		{Namespace: "team-a", Name: "db-agent", Description: "Databases", Ready: false},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("agents = %+v\nwant %+v", got, want)
+	}
+	if f.AgentsCalls() != 1 {
+		t.Fatalf("agents calls = %d", f.AgentsCalls())
+	}
+}
+
+// TestListAgents_KagentShape decodes a response in the shape kagent's
+// handler writes (go/api/httpapi/types.go AgentResponse), including fields
+// the portal ignores, an unaccepted agent and an entry with no metadata.
+func TestListAgents_KagentShape(t *testing.T) {
+	body := `{"error":false,"message":"Successfully listed agents","data":[
+	 {"id":"kagent__NS__k8s_agent","agent":{"apiVersion":"kagent.dev/v1alpha2","kind":"Agent",
+	   "metadata":{"name":"k8s-agent","namespace":"kagent","uid":"u1","creationTimestamp":"2026-10-01T00:00:00Z"},
+	   "spec":{"type":"Declarative","description":"Kubernetes expert agent","declarative":{"modelConfig":"default-model-config"}},
+	   "status":{"conditions":[{"type":"Accepted","status":"True"},{"type":"Ready","status":"True","reason":"DeploymentReady"}]}},
+	  "modelProvider":"OpenAI","model":"gpt-4.1-mini","modelConfigRef":"kagent/default-model-config",
+	  "memoryRefs":null,"tools":[{"type":"McpServer"}],"deploymentReady":true,"accepted":true},
+	 {"id":"team__NS__x","agent":{"metadata":{"name":"x","namespace":"team"},"spec":{}},"deploymentReady":true,"accepted":false},
+	 {"id":"broken","agent":{},"deploymentReady":true,"accepted":true}]}`
+	f := newFake()
+	f.Clusters = []ranchertest.FakeCluster{{ID: "c-abc12", State: "active", AgentsBody: body}}
+	c, bearer := accessSetup(t, f)
+	got, err := c.ListAgents(context.Background(), bearer, "c-abc12", "kagent", "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != (rancher.AgentInfo{Namespace: "kagent", Name: "k8s-agent", Description: "Kubernetes expert agent", Ready: true}) ||
+		got[1] != (rancher.AgentInfo{Namespace: "team", Name: "x"}) {
+		t.Fatalf("agents = %+v", got)
+	}
+}
+
+func TestListAgents_Errors(t *testing.T) {
+	for _, code := range []int{401, 403, 404, 503} {
+		f := newFake()
+		f.Clusters = []ranchertest.FakeCluster{{ID: "c-abc12", State: "active", AgentsStatus: code}}
+		c, bearer := accessSetup(t, f)
+		_, err := c.ListAgents(context.Background(), bearer, "c-abc12", "kagent", "svc")
+		var se *rancher.StatusError
+		if !errors.As(err, &se) || se.Code != code {
+			t.Fatalf("code %d: err = %v", code, err)
+		}
+	}
+	for _, body := range []string{"<html>", `{"error":true,"message":"boom"}`} {
+		f := newFake()
+		f.Clusters = []ranchertest.FakeCluster{{ID: "c-abc12", State: "active", AgentsBody: body}}
+		c, bearer := accessSetup(t, f)
+		if _, err := c.ListAgents(context.Background(), bearer, "c-abc12", "kagent", "svc"); !errors.Is(err, rancher.ErrBadResponse) {
+			t.Fatalf("body %q: err = %v", body, err)
+		}
+	}
+}
+
+func TestAgentCard_UnknownAgent(t *testing.T) {
+	f := newFake()
+	f.Clusters = []ranchertest.FakeCluster{{ID: "c-abc12", State: "active", Agents: []ranchertest.FakeAgent{{Namespace: "kagent", Name: "a"}}}}
+	c, bearer := accessSetup(t, f)
+	if _, err := c.AgentCard(context.Background(), bearer, "c-abc12", "kagent", "svc", "kagent", "a"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.AgentCard(context.Background(), bearer, "c-abc12", "kagent", "svc", "team", "b")
+	var se *rancher.StatusError
+	if !errors.As(err, &se) || se.Code != 404 || !strings.HasPrefix(se.Body, "Agent team/b not found") {
+		t.Fatalf("err = %v body %q", err, se.Body)
+	}
+}

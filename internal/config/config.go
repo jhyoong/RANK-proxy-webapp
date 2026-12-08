@@ -61,13 +61,72 @@ type LoginConfig struct {
 	TrustedProxies []string `yaml:"trusted_proxies"`
 }
 
-// KagentConfig locates kagent and its agent inside each downstream cluster.
-// All four values become URL path segments.
+// KagentConfig locates kagent and its default agent inside each downstream
+// cluster. All four values become URL path segments.
 type KagentConfig struct {
 	Namespace      string `yaml:"namespace"`
 	Service        string `yaml:"service"`
 	AgentNamespace string `yaml:"agent_namespace"`
 	AgentName      string `yaml:"agent_name"`
+	// Agents is offered in the agent picker only when kagent's own agent
+	// list can't be read. Namespace defaults to AgentNamespace.
+	Agents []AgentRef `yaml:"agents"`
+}
+
+// Default is the agent used when none is chosen.
+func (k KagentConfig) Default() AgentRef {
+	return AgentRef{Namespace: k.AgentNamespace, Name: k.AgentName}
+}
+
+// AgentRef names one kagent agent.
+type AgentRef struct {
+	Namespace string `yaml:"namespace"`
+	Name      string `yaml:"name"`
+}
+
+// String is "namespace/name", the form used in URLs and logs.
+func (a AgentRef) String() string { return a.Namespace + "/" + a.Name }
+
+// ParseAgentRef parses "namespace/name". Both parts must be valid
+// Kubernetes names: the namespace a DNS-1123 label, the name a DNS-1123
+// subdomain. Neither can then hold '/', '?', '#' or '%'.
+func ParseAgentRef(s string) (AgentRef, bool) {
+	ns, name, ok := strings.Cut(s, "/")
+	a := AgentRef{Namespace: ns, Name: name}
+	return a, ok && a.Valid()
+}
+
+// Valid reports whether both parts are valid Kubernetes names.
+func (a AgentRef) Valid() bool {
+	return dnsLabel(a.Namespace) && dnsSubdomain(a.Name)
+}
+
+// dnsLabel reports whether s is a DNS-1123 label.
+func dnsLabel(s string) bool {
+	if len(s) == 0 || len(s) > 63 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		if !alnum && (c != '-' || i == 0 || i == len(s)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+// dnsSubdomain reports whether s is a DNS-1123 subdomain.
+func dnsSubdomain(s string) bool {
+	if len(s) == 0 || len(s) > 253 {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if !dnsLabel(l) {
+			return false
+		}
+	}
+	return true
 }
 
 // ClustersConfig holds cluster list settings.
@@ -200,6 +259,11 @@ func (c *Config) applyDefaults() {
 	} {
 		if *f.v == "" {
 			*f.v = f.d
+		}
+	}
+	for i := range k.Agents {
+		if k.Agents[i].Namespace == "" {
+			k.Agents[i].Namespace = k.AgentNamespace
 		}
 	}
 	if c.Clusters.CacheTTL == 0 {
@@ -340,6 +404,11 @@ func (c *Config) validate() error {
 	}
 	if c.Kagent.AgentName == "" {
 		return errors.New("kagent.agent_name is required: set it to the name of the deployed kagent agent")
+	}
+	for i, a := range c.Kagent.Agents {
+		if !a.Valid() {
+			return fmt.Errorf("kagent.agents[%d]: %q is not a valid namespace and agent name", i, a.String())
+		}
 	}
 	return nil
 }

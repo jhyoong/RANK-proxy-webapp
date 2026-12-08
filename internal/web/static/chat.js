@@ -7,6 +7,9 @@
   if (!panel) return;
   var ds = panel.dataset;
   var chatUrl = ds.chatUrl, csrf = ds.csrf, contextId = ds.contextId;
+  // agentQuery selects the agent the page is open on ("" for the default,
+  // else "agent=ns/name"); every URL the panel builds carries it.
+  var agentQuery = ds.agentQuery || '';
   var transcriptUrl = ds.transcriptUrl || '', supportEmail = ds.supportEmail || '';
   var clusterName = ds.clusterName || 'this cluster';
   var log = document.getElementById('log'), msg = document.getElementById('msg');
@@ -765,8 +768,17 @@
     }[code] || 'Something went wrong sending your message. Try again, or contact your platform team.');
   }
 
+  function withAgent(url) {
+    return agentQuery ? url + '?' + agentQuery : url;
+  }
+
   function conversationUrl() {
-    return chatUrl.replace(/\/chat$/, '/conversations/' + contextId);
+    return withAgent(chatUrl.replace(/\/chat$/, '/conversations/' + contextId));
+  }
+
+  // pageQuery is the cluster page's query for conversation c.
+  function pageQuery(c) {
+    return '?' + (agentQuery ? agentQuery + '&' : '') + 'c=' + c;
   }
 
   // adopt makes a new conversation resumable: the URL gains ?c= and the
@@ -774,12 +786,12 @@
   // kagent has the conversation: on the reply's first event, or when its
   // transcript first loads.
   function adopt(text) {
-    history.replaceState(null, '', '?c=' + contextId);
+    history.replaceState(null, '', pageQuery(contextId));
     syncFeedbackLinks();
     transcriptUrl = conversationUrl();
     if (!convs) return;
     var chars = Array.from(text);
-    var a = link('?c=' + contextId, '');
+    var a = link(pageQuery(contextId), '');
     a.setAttribute('aria-current', 'page');
     a.appendChild(el('span', 'title', chars.length > 20 ? chars.slice(0, 20).join('') + '...' : text));
     a.appendChild(el('span', 'when', 'now'));
@@ -862,7 +874,7 @@
     var streamed = false; // the portal accepted the request (200)
     composer('streaming');
     try {
-      var resp = await fetch(chatUrl, {
+      var resp = await fetch(withAgent(chatUrl), {
         method: 'POST', credentials: 'same-origin', signal: signal,
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify(body)
@@ -1156,7 +1168,7 @@
       polling = false;
       clearLog();
       var n = addNotice('Conversation not found. ');
-      n.appendChild(link(location.pathname, 'Start a new conversation'));
+      n.appendChild(link(withAgent(location.pathname), 'Start a new conversation'));
       return lock();
     }
     if (!tr) return pollFailed();

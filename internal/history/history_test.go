@@ -69,7 +69,7 @@ func TestList_TitlesAndCap(t *testing.T) {
 	}
 	ss[54].Name = "" // newest: date title
 	e := setup(t, ranchertest.FakeCluster{Sessions: ss})
-	got, err := e.svc.List(context.Background(), e.sites, e.row)
+	got, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestList_TitlesAndCap(t *testing.T) {
 
 	// No name and no parseable time.
 	e = setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{{ID: uid(99), AgentID: agentID}}})
-	got, err = e.svc.List(context.Background(), e.sites, e.row)
+	got, err = e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
 	if err != nil || len(got) != 1 || got[0].Title != "Conversation" || !got[0].Updated.IsZero() {
 		t.Fatalf("no-time %+v %v", got, err)
 	}
@@ -93,7 +93,7 @@ func TestList_TitlesAndCap(t *testing.T) {
 
 func TestList_AgentMissing(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{SessionStatus: 404})
-	got, err := e.svc.List(context.Background(), e.sites, e.row)
+	got, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
 	if err != nil || len(got) != 0 {
 		t.Fatalf("%v %v", got, err)
 	}
@@ -108,7 +108,7 @@ func TestList_AgentMissing(t *testing.T) {
 func TestList_LogsCounts(t *testing.T) {
 	ss := []ranchertest.FakeSession{{ID: uid(1), AgentID: agentID}, {ID: "not-a-uuid", AgentID: agentID}}
 	e := setup(t, ranchertest.FakeCluster{Sessions: ss})
-	if _, err := e.svc.List(context.Background(), e.sites, e.row); err != nil {
+	if _, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default()); err != nil {
 		t.Fatal(err)
 	}
 	l := e.logs.String()
@@ -118,7 +118,7 @@ func TestList_LogsCounts(t *testing.T) {
 	}
 	// Transcript re-checks the list on every poll; that check is not logged.
 	before := strings.Count(e.logs.String(), "history_list")
-	_, _ = e.svc.Transcript(context.Background(), e.sites, e.row, uid(1))
+	_, _ = e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), uid(1))
 	if n := strings.Count(e.logs.String(), "history_list"); n != before {
 		t.Fatalf("transcript logged the list: %q", e.logs.String())
 	}
@@ -127,7 +127,7 @@ func TestList_LogsCounts(t *testing.T) {
 func TestList_Errors(t *testing.T) {
 	for code, want := range map[int]error{401: history.ErrExpired, 403: history.ErrForbidden, 500: nil} {
 		e := setup(t, ranchertest.FakeCluster{SessionStatus: code})
-		_, err := e.svc.List(context.Background(), e.sites, e.row)
+		_, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
 		if want != nil && !errors.Is(err, want) {
 			t.Fatalf("%d: %v", code, err)
 		}
@@ -139,14 +139,14 @@ func TestList_Errors(t *testing.T) {
 
 func TestList_NotLoggedIn(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{})
-	if _, err := e.svc.List(context.Background(), nil, e.row); !errors.Is(err, history.ErrExpired) {
+	if _, err := e.svc.List(context.Background(), nil, e.row, kagentCfg.Default()); !errors.Is(err, history.ErrExpired) {
 		t.Fatal(err)
 	}
 }
 
 func TestTranscript_NotInList(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: oneTask}}})
-	_, err := e.svc.Transcript(context.Background(), e.sites, e.row, "other")
+	_, err := e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), "other")
 	if !errors.Is(err, history.ErrNotFound) {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestTranscript_NotInList(t *testing.T) {
 func TestTranscript_OK(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{{ID: s1, Name: "hello", AgentID: agentID,
 		Updated: time.Now(), TasksJSON: oneTask}}})
-	tr, err := e.svc.Transcript(context.Background(), e.sites, e.row, s1)
+	tr, err := e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), s1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestTranscript_OK(t *testing.T) {
 
 func TestNoUserID(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: oneTask}}})
-	if _, err := e.svc.List(context.Background(), e.sites, e.row); err != nil {
+	if _, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default()); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -186,7 +186,7 @@ func TestNoUserID(t *testing.T) {
 		}
 	}
 	check()
-	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, s1); err != nil {
+	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), s1); err != nil {
 		t.Fatal(err)
 	}
 	if u := e.f.LastSessionsURL(); !strings.HasSuffix(u.Path, "/api/sessions/"+s1+"/tasks") {
@@ -208,14 +208,14 @@ func TestList_SkipsNonUUID(t *testing.T) {
 		ss = append(ss, ranchertest.FakeSession{ID: id, AgentID: agentID, Updated: base.Add(time.Duration(100+i) * time.Hour)})
 	}
 	e := setup(t, ranchertest.FakeCluster{Sessions: ss})
-	got, err := e.svc.List(context.Background(), e.sites, e.row)
+	got, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 50 || got[0].ID != uid(49) || got[49].ID != uid(0) {
 		t.Fatalf("len %d first %+v", len(got), got)
 	}
-	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, "s1"); !errors.Is(err, history.ErrNotFound) {
+	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), "s1"); !errors.Is(err, history.ErrNotFound) {
 		t.Fatalf("non-uuid transcript: %v", err)
 	}
 }
@@ -225,7 +225,7 @@ func TestTranscript_TasksErrors(t *testing.T) {
 	for code, want := range map[int]error{404: history.ErrNotFound, 401: history.ErrExpired, 403: history.ErrForbidden} {
 		e := setup(t, ranchertest.FakeCluster{TasksStatus: code,
 			Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: oneTask}}})
-		_, err := e.svc.Transcript(context.Background(), e.sites, e.row, s1)
+		_, err := e.svc.Transcript(context.Background(), e.sites, e.row, kagentCfg.Default(), s1)
 		if !errors.Is(err, want) {
 			t.Fatalf("%d: %v", code, err)
 		}
@@ -245,7 +245,7 @@ func pausedEnv(t *testing.T, tasks string) env {
 
 func TestPaused_OK(t *testing.T) {
 	e := pausedEnv(t, pausedTasks)
-	p, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1")
+	p, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), s1, "t1")
 	if err != nil || len(p.Items) != 1 || p.Items[0].Key != "call_del" {
 		t.Fatalf("%+v %v", p, err)
 	}
@@ -253,21 +253,21 @@ func TestPaused_OK(t *testing.T) {
 
 func TestPaused_NotLast(t *testing.T) {
 	e := pausedEnv(t, strings.Replace(pausedTasks, `"id":"t0","status":{"state":"completed","timestamp":"2026-11-20T11:00:00Z"},"history":[]}`, `"id":"t0","status":{"state":"input-required","timestamp":"2026-11-20T11:00:00Z","message":{"role":"agent","parts":[`+approvalPart+`]}},"history":[]}`, 1))
-	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t0"); !errors.Is(err, history.ErrNotPaused) {
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), s1, "t0"); !errors.Is(err, history.ErrNotPaused) {
 		t.Fatal(err)
 	}
 }
 
 func TestPaused_NotInputRequired(t *testing.T) {
 	e := pausedEnv(t, strings.Replace(pausedTasks, `"input-required"`, `"completed"`, 1))
-	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1"); !errors.Is(err, history.ErrNotPaused) {
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), s1, "t1"); !errors.Is(err, history.ErrNotPaused) {
 		t.Fatal(err)
 	}
 }
 
 func TestPaused_UnknownTask(t *testing.T) {
 	e := pausedEnv(t, pausedTasks)
-	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "nope"); !errors.Is(err, history.ErrNotPaused) {
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), s1, "nope"); !errors.Is(err, history.ErrNotPaused) {
 		t.Fatal(err)
 	}
 }
@@ -276,12 +276,41 @@ func TestPaused_Errors(t *testing.T) {
 	for code, want := range map[int]error{401: history.ErrExpired, 403: history.ErrForbidden} {
 		e := setup(t, ranchertest.FakeCluster{TasksStatus: code,
 			Sessions: []ranchertest.FakeSession{{ID: s1, AgentID: agentID, TasksJSON: pausedTasks}}})
-		if _, err := e.svc.Paused(context.Background(), e.sites, e.row, s1, "t1"); !errors.Is(err, want) {
+		if _, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), s1, "t1"); !errors.Is(err, want) {
 			t.Fatalf("%d: %v", code, err)
 		}
 	}
 	e := pausedEnv(t, pausedTasks)
-	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, "other", "t1"); !errors.Is(err, history.ErrNotFound) {
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, kagentCfg.Default(), "other", "t1"); !errors.Is(err, history.ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+// A conversation is read only through the agent it belongs to: another
+// agent's list, transcript and paused read-back don't see it.
+func TestOtherAgent(t *testing.T) {
+	team := config.AgentRef{Namespace: "team-a", Name: "db-agent"}
+	e := setup(t, ranchertest.FakeCluster{Sessions: []ranchertest.FakeSession{
+		{ID: s1, Name: "default chat", AgentID: agentID, Updated: time.Now(), TasksJSON: oneTask},
+		{ID: uid(2), Name: "team chat", AgentID: "team-a__NS__db_agent", Updated: time.Now(), TasksJSON: oneTask},
+	}})
+	got, err := e.svc.List(context.Background(), e.sites, e.row, team)
+	if err != nil || len(got) != 1 || got[0].ID != uid(2) {
+		t.Fatalf("list = %+v, %v", got, err)
+	}
+	if u := e.f.LastSessionsURL(); u == nil || !strings.HasSuffix(u.Path, "/proxy/api/sessions/agent/team-a/db-agent") {
+		t.Fatalf("sessions url = %v", u)
+	}
+	if !strings.Contains(e.logs.String(), "agent=team-a/db-agent") {
+		t.Fatalf("log: %s", e.logs)
+	}
+	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, team, s1); !errors.Is(err, history.ErrNotFound) {
+		t.Fatalf("transcript of default chat via team agent: %v", err)
+	}
+	if _, err := e.svc.Paused(context.Background(), e.sites, e.row, team, s1, "t1"); !errors.Is(err, history.ErrNotFound) {
+		t.Fatalf("paused of default chat via team agent: %v", err)
+	}
+	if _, err := e.svc.Transcript(context.Background(), e.sites, e.row, team, uid(2)); err != nil {
+		t.Fatalf("transcript of team chat: %v", err)
 	}
 }

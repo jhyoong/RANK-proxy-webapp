@@ -72,6 +72,7 @@ type Fake struct {
 	lastCard    string
 	ssarCalls   int
 	cardCalls   int
+	agentsCalls int
 
 	chatCalls     int
 	chatBody      map[string]any
@@ -106,6 +107,18 @@ type FakeCluster struct {
 	Sessions      []FakeSession
 	SessionStatus int // if non-zero, every /api/sessions* route returns this code
 	TasksStatus   int // if non-zero, GET api/sessions/{id}/tasks returns this code
+	// Agents is kagent's agent list (GET api/agents). When non-nil, an agent
+	// card for an agent not in it answers 404 as kagent does; nil serves an
+	// empty list and a card for any agent.
+	Agents       []FakeAgent
+	AgentsStatus int    // if non-zero, GET api/agents returns this code
+	AgentsBody   string // overrides the api/agents body
+}
+
+// FakeAgent is one kagent agent. NotReady sets deploymentReady false.
+type FakeAgent struct {
+	Namespace, Name, Description string
+	NotReady                     bool
 }
 
 // FakeSession is a kagent session (conversation). TasksJSON is the raw `data`
@@ -190,6 +203,13 @@ func (f *Fake) CardCalls() int {
 }
 
 // LastSSAR returns the decoded body of the most recent access review request.
+// AgentsCalls returns how many api/agents requests reached a known cluster.
+func (f *Fake) AgentsCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.agentsCalls
+}
+
 func (f *Fake) LastSSAR() map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -435,10 +455,19 @@ func (f *Fake) k8sProxy(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(cl.CardBody))
 			return
 		}
+		if ns, name := unescape(segs[9]), unescape(segs[10]); cl.Agents != nil && !hasAgent(cl.Agents, ns, name) {
+			// kagent's A2A mux, for an agent it has no handler for.
+			http.Error(w, "Agent "+ns+"/"+name+" not found", http.StatusNotFound)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name": "test-agent", "description": "fake agent", "version": "1.0.0",
 			"capabilities": map[string]any{"streaming": true},
 		})
+	case r.Method == http.MethodGet && len(segs) == 9 &&
+		segs[0] == "api" && segs[1] == "v1" && segs[2] == "namespaces" && segs[4] == "services" &&
+		segs[6] == "proxy" && segs[7] == "api" && segs[8] == "agents":
+		f.agents(w, cl)
 	case r.Method == http.MethodPost && len(segs) == 12 && segs[11] == "" &&
 		segs[0] == "api" && segs[1] == "v1" && segs[2] == "namespaces" && segs[4] == "services" &&
 		segs[6] == "proxy" && segs[7] == "api" && segs[8] == "a2a":
@@ -454,6 +483,44 @@ func (f *Fake) k8sProxy(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func hasAgent(as []FakeAgent, ns, name string) bool {
+	for _, a := range as {
+		if a.Namespace == ns && a.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// agents serves GET api/agents in kagent's shape (trimmed to what the portal
+// reads plus a few fields it must ignore).
+func (f *Fake) agents(w http.ResponseWriter, cl *FakeCluster) {
+	f.mu.Lock()
+	f.agentsCalls++
+	f.mu.Unlock()
+	if cl.AgentsStatus != 0 {
+		http.Error(w, "forced", cl.AgentsStatus)
+		return
+	}
+	if cl.AgentsBody != "" {
+		_, _ = w.Write([]byte(cl.AgentsBody))
+		return
+	}
+	data := make([]map[string]any, 0, len(cl.Agents))
+	for _, a := range cl.Agents {
+		data = append(data, map[string]any{
+			"id": agentID(a.Namespace, a.Name),
+			"agent": map[string]any{
+				"apiVersion": "kagent.dev/v1alpha2", "kind": "Agent",
+				"metadata": map[string]any{"namespace": a.Namespace, "name": a.Name},
+				"spec":     map[string]any{"type": "Declarative", "description": a.Description},
+			},
+			"model": "gpt-4.1-mini", "tools": []any{}, "deploymentReady": !a.NotReady, "accepted": true,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"error": false, "message": "Successfully listed agents", "data": data})
 }
 
 // unescape decodes one path segment, returning it unchanged if malformed.

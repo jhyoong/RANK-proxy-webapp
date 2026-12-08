@@ -17,7 +17,14 @@ var kcfg = config.KagentConfig{Namespace: "kagent", Service: "http:kagent-contro
 
 func TestPath(t *testing.T) {
 	want := "/k8s/clusters/c-abc12/api/v1/namespaces/kagent/services/http:kagent-controller:8083/proxy/api/a2a/kagent/my-agent/"
-	if got := a2a.Path("c-abc12", kcfg); got != want {
+	if got := a2a.Path("c-abc12", kcfg, kcfg.Default()); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestPath_ChosenAgent(t *testing.T) {
+	want := "/k8s/clusters/c-abc12/api/v1/namespaces/kagent/services/http:kagent-controller:8083/proxy/api/a2a/team-a/db.agent/"
+	if got := a2a.Path("c-abc12", kcfg, config.AgentRef{Namespace: "team-a", Name: "db.agent"}); got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 }
@@ -39,7 +46,7 @@ func TestPath_MatchesCardPath(t *testing.T) {
 	if _, err := c.AgentCard(context.Background(), tok.Bearer, "c-abc12", kcfg.Namespace, kcfg.Service, kcfg.AgentNamespace, kcfg.AgentName); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := a2a.Path("c-abc12", kcfg)+".well-known/agent-card.json", f.LastCardPath(); got != want {
+	if got, want := a2a.Path("c-abc12", kcfg, kcfg.Default())+".well-known/agent-card.json", f.LastCardPath(); got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }

@@ -9,14 +9,14 @@ import (
 	"github.com/jhyoong/RANK-proxy-webapp/internal/config"
 )
 
-// Path is the Rancher-relative URL path of the agent's A2A endpoint inside
+// Path is the Rancher-relative URL path of agent's A2A endpoint inside
 // clusterID. It ends in "/". url.PathEscape leaves ':' alone, so a service
 // like http:kagent-controller:8083 reaches Rancher unescaped. It mirrors the
 // path rancher.Client.AgentCard builds; a test keeps the two in step.
-func Path(clusterID string, k config.KagentConfig) string {
+func Path(clusterID string, k config.KagentConfig, agent config.AgentRef) string {
 	e := url.PathEscape
 	return "/k8s/clusters/" + e(clusterID) + "/api/v1/namespaces/" + e(k.Namespace) + "/services/" + e(k.Service) +
-		"/proxy/api/a2a/" + e(k.AgentNamespace) + "/" + e(k.AgentName) + "/"
+		"/proxy/api/a2a/" + e(agent.Namespace) + "/" + e(agent.Name) + "/"
 }
 
 // StreamRequest is the JSON-RPC message/stream body for one user message.
