@@ -4,40 +4,49 @@
 {{range .SiteNotices}}<div class="banner banner-info" role="status">{{.}}</div>
 {{end}}
 <div class="page-head">
-  <h1>Clusters</h1><span class="count">{{.Count}}</span>
+  <div>
+    <h1>Choose a cluster</h1>
+    <p class="page-sub">Open a cluster to ask kagent about it. <span class="count">{{.Count}} {{if eq .Count 1}}cluster{{else}}clusters{{end}}</span></p>
+  </div>
   {{with .Session}}
   <div class="page-actions">
     <span>Updated {{$.UpdatedAgo}}</span>
     <form method="post" action="/clusters/refresh">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <button type="submit" class="btn">Refresh</button>
+      <button type="submit" class="btn btn-quiet"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5V6h-2.5"/></svg>Refresh</button>
     </form>
   </div>
   {{end}}
 </div>
 <form method="get" action="/home" class="search" role="search">
-  <input type="search" name="q" value="{{.Query}}" placeholder="Search clusters" aria-label="Search clusters">
+  <div class="search-box">
+    <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 3.5 3.5"/></svg>
+    <input type="search" name="q" value="{{.Query}}" placeholder="Find a cluster by name" aria-label="Find a cluster by name">
+  </div>
   {{with .Site}}<input type="hidden" name="site" value="{{.}}">{{end}}
   {{if .Sites}}
+  <nav class="chips" aria-label="Site">
   <a class="chip" href="/home?q={{.Query}}"{{if not .Site}} aria-current="true"{{end}}>All sites</a>
   {{range .Sites}}<a class="chip" href="/home?site={{.}}&amp;q={{$.Query}}"{{if eq . $.Site}} aria-current="true"{{end}}>{{.}}</a>
   {{end}}
+  </nav>
   {{end}}
 </form>
-{{if .Rows}}
-<table class="table">
-  <thead><tr><th>Name</th><th>Site</th><th>Status</th><th><span class="sr-only">Rancher</span></th></tr></thead>
-  <tbody>
+{{range .Groups}}
+<section class="site" aria-labelledby="site-{{.Site}}">
+  <h2 id="site-{{.Site}}">{{.Site}} <span>{{len .Rows}} {{if eq (len .Rows) 1}}cluster{{else}}clusters{{end}}</span></h2>
+  <ul class="rows">
   {{range .Rows}}
   {{if .Connected}}
-  <tr><td><a href="/clusters/{{esc .Site}}/{{esc .ID}}">{{.DisplayName}}</a></td><td>{{.Site}}</td><td><span class="status-dot ok"></span>Active</td><td class="row-actions">{{with rancherURL .Site .ID}}<a class="btn btn-sm" href="{{.}}" target="_blank" rel="noopener noreferrer">Rancher Dashboard</a>{{end}}</td></tr>
+    <li><a class="open" href="/clusters/{{esc .Site}}/{{esc .ID}}"><span class="cname">{{.DisplayName}}</span><span class="go"><span>Ask kagent</span><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></span></a>{{template "rancher-link" .}}</li>
   {{else}}
-  <tr class="disconnected"><td>{{.DisplayName}}</td><td>{{.Site}}</td><td><span class="status-dot off"></span>Disconnected</td><td class="row-actions">{{with rancherURL .Site .ID}}<a class="btn btn-sm" href="{{.}}" target="_blank" rel="noopener noreferrer">Rancher Dashboard</a>{{end}}</td></tr>
+    <li class="disconnected"><span class="open"><span class="cname">{{.DisplayName}}</span><span class="pill">Offline</span></span>{{template "rancher-link" .}}</li>
   {{end}}
   {{end}}
-  </tbody>
-</table>
+  </ul>
+</section>
 {{else}}
 <p class="empty">{{if .Query}}No clusters match {{printf "\"%s\"" .Query}}{{else}}No clusters available{{end}}</p>
 {{end}}
 {{end}}
+{{define "rancher-link"}}{{with rancherURL .Site .ID}}<a class="rancher" href="{{.}}" target="_blank" rel="noopener noreferrer" title="Open in Rancher"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4h5v5M16 4l-7 7M14 12v3.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5H8"/></svg><span class="sr-only">Open in Rancher</span></a>{{end}}{{end}}

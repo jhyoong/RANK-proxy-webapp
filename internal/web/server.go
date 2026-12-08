@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -33,7 +34,7 @@ import (
 const (
 	cookieName  = "portal_session"
 	maxFormSize = 4 << 10
-	csp         = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	csp         = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 
 //go:embed templates/*.html
@@ -104,13 +105,17 @@ func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *s
 	s.fbLim = ratelimit.New(feedbackPerHour, time.Hour, func() time.Time { return s.now() })
 	funcs := template.FuncMap{"principal": principalOf, "esc": url.PathEscape, "rfc3339": rfc3339, "rancherURL": s.rancherURL,
 		"ratingLabels": func() []string { return ratingLabels }, "add": func(a, b int) int { return a + b },
-		"feedbackLink": newFeedbackLink}
+		"feedbackLink": newFeedbackLink, "initial": initial}
 	for _, p := range []string{"login", "home", "cluster", "loggedout", "feedback"} {
 		t, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+p+".html")
 		if err != nil {
 			return nil, nil, err
 		}
 		s.pages[p] = t
+	}
+	// The distroless image has no mime.types: name the font type here.
+	if err := mime.AddExtensionType(".woff2", "font/woff2"); err != nil {
+		return nil, nil, err
 	}
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -128,7 +133,14 @@ func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *s
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /feedback", s.feedbackPage)
 	mux.HandleFunc("POST /feedback", s.feedbackSubmit)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	files := http.StripPrefix("/static/", http.FileServerFS(static))
+	mux.Handle("GET /static/", files)
+	// Font files never change under the same name: let browsers keep them
+	// instead of fetching ~50 KB on every page (other responses are no-store).
+	mux.Handle("GET /static/fonts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		files.ServeHTTP(w, r)
+	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(version + "\n")) })
 	// Defence in depth on top of the per-form CSRF tokens: reject unsafe
@@ -202,6 +214,7 @@ type pageData struct {
 	Logout   []auth.LogoutResult
 	Listing  *clusters.Listing
 	Rows     []clusters.Row
+	Groups   []siteGroup // Rows split by site, for the cluster list
 	Query    string
 	// Cluster list: filter chips (logged-in sites in config order; empty
 	// unless several sites are configured), the active chip, banner texts,
@@ -424,6 +437,34 @@ func ago(d time.Duration) string {
 	}
 }
 
+// initial is the first letter of a username, upper-cased, for the avatar.
+func initial(name string) string {
+	for _, r := range name {
+		return strings.ToUpper(string(r))
+	}
+	return ""
+}
+
+// siteGroup is one site's clusters on the cluster list.
+type siteGroup struct {
+	Site string
+	Rows []clusters.Row
+}
+
+// groupBySite splits rows into runs of the same site, keeping their order
+// (the listing keeps each site's rows together, in config order).
+func groupBySite(rows []clusters.Row) []siteGroup {
+	var gs []siteGroup
+	for _, r := range rows {
+		if n := len(gs); n > 0 && gs[n-1].Site == r.Site {
+			gs[n-1].Rows = append(gs[n-1].Rows, r)
+			continue
+		}
+		gs = append(gs, siteGroup{Site: r.Site, Rows: []clusters.Row{r}})
+	}
+	return gs
+}
+
 // rancherURL is the Rancher dashboard link for a cluster on a site, or "" when
 // the site has no URL configured.
 func (s *server) rancherURL(site, id string) string {
@@ -469,7 +510,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = in
 	}
-	s.render(w, r, http.StatusOK, "home", pageData{Session: sess, Listing: l, Rows: rows, Query: q, Sites: chips, Site: site,
+	s.render(w, r, http.StatusOK, "home", pageData{Session: sess, Listing: l, Rows: rows, Groups: groupBySite(rows), Query: q, Sites: chips, Site: site,
 		SiteNotices: siteNotices(sess.Sites, l), Count: len(rows), UpdatedAgo: ago(s.now().Sub(l.Fetched))})
 }
 

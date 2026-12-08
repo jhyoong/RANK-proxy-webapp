@@ -3,11 +3,9 @@
 {{define "content"}}
 {{if eq .Check.Outcome "ready"}}
 <input type="checkbox" id="sidebar-toggle">
-<label class="sidebar-toggle" for="sidebar-toggle"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Conversations</label>
 <div class="chat-layout">
   <aside class="sidebar" aria-label="Conversations">
-    <a class="btn btn-primary btn-new" href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}">+ New conversation</a>
-    <p class="sidebar-note">Conversations on this cluster are shared with everyone who can use kagent here.</p>
+    <a class="btn btn-new" href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New conversation</a>
     {{if eq .HistoryError "unavailable"}}<p class="notice">Conversation history isn't available for your account</p>
     {{else if eq .HistoryError "failed"}}<p class="notice">Couldn't load conversation history. <a href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}{{with .Current}}?c={{.}}{{end}}">Retry</a></p>
     {{end}}
@@ -15,18 +13,37 @@
       {{range .Conversations}}<li><a href="?c={{.ID}}" data-updated="{{rfc3339 .Updated}}"{{if eq .ID $.Current}} aria-current="page"{{end}}>{{.Title}}</a></li>
       {{end}}
     </ul>
+    <div class="sidebar-foot">
+      <p class="sidebar-note"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="7" r="2.5"/><circle cx="14" cy="8" r="2"/><path d="M2.5 16c.6-2.6 2.3-4 4.5-4s3.9 1.4 4.5 4M12 12.2c2.4-.5 4.4.7 5 3.3"/></svg><span>Everyone who can use kagent on this cluster sees these conversations.</span></p>
+      <p class="sidebar-feedback">{{template "feedback-link" (feedbackLink . "footer")}}</p>
+    </div>
   </aside>
   <section id="chat" class="chat-main" data-chat-url="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}/chat"{{with .Current}} data-transcript-url="/clusters/{{esc $.Row.Site}}/{{esc $.Row.ID}}/conversations/{{.}}"{{end}} data-csrf="{{.Session.CSRF}}" data-context-id="{{.ContextID}}" data-cluster-name="{{.Row.DisplayName}}" data-support-email="{{.UI.SupportEmail}}" data-max-duration-ms="{{.MaxDurationMS}}" data-feedback-url="{{if not .UI.FeedbackURL}}/feedback{{end}}" data-page="{{.Path}}">
-    <div id="log" aria-live="polite"></div>
-    {{if not .UI.FeedbackURL}}<div id="feedback-strip" class="feedback-strip" hidden></div>{{end}}
-    <p class="empty">Ask kagent about {{.Row.DisplayName}}</p>
-    <div class="composer">
-      <textarea id="msg" maxlength="{{.MaxMessage}}" rows="2" placeholder="Ask kagent about this cluster…" aria-label="Message"></textarea>
-      <div class="composer-actions">
-        <span id="count"></span>
-        <button id="stop" type="button" class="btn" hidden>Stop</button>
-        <button id="send" type="button" class="btn btn-primary">Send</button>
+    <div class="chat-head">
+      <label class="sidebar-toggle" for="sidebar-toggle"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/></svg><span class="sr-only">Conversations</span></label>
+      <h1>{{.Row.DisplayName}}</h1><span class="chat-site">on {{.Row.Site}}</span>
+      {{with rancherURL .Row.Site .Row.ID}}<a class="btn btn-sm" href="{{.}}" target="_blank" rel="noopener noreferrer">Open in Rancher</a>{{end}}
+    </div>
+    <div id="log" aria-live="polite">{{if not .Current}}
+      <div class="empty start">
+        <h2>What would you like to know about {{.Row.DisplayName}}?</h2>
+        <p>Ask in your own words. kagent reads what's running on this cluster and explains it. It always asks you before changing anything.</p>
+        <div class="starters">
+          <button class="starter" type="button" data-prompt="Is anything broken on this cluster right now?"><b>Is anything broken right now?</b><span>Find apps that are failing or not ready</span></button>
+          <button class="starter" type="button" data-prompt="Are any of my apps restarting over and over? If so, why?"><b>Why does my app keep restarting?</b><span>Check crashes, logs and memory limits</span></button>
+          <button class="starter" type="button" data-prompt="Give me a plain summary of what's running on this cluster."><b>What's running on this cluster?</b><span>A plain summary of the apps and their state</span></button>
+          <button class="starter" type="button" data-prompt="Which apps use the most memory, compared with their limits?"><b>Which apps use the most memory?</b><span>Compare usage against their limits</span></button>
+        </div>
       </div>
+    {{end}}</div>
+    {{if not .UI.FeedbackURL}}<div id="feedback-strip" class="feedback-strip" hidden></div>{{end}}
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea id="msg" maxlength="{{.MaxMessage}}" rows="1" placeholder="Ask kagent about {{.Row.DisplayName}}" aria-label="Message"></textarea>
+        <button id="stop" type="button" class="btn btn-stop" hidden>Stop</button>
+        <button id="send" type="button" class="btn btn-primary btn-send"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg><span class="sr-only">Send</span></button>
+      </div>
+      <p class="composer-hint"><span id="count"></span>Press Enter to send, Shift + Enter for a new line</p>
     </div>
   </section>
 </div>
@@ -34,12 +51,12 @@
 <script src="/static/chat.js" defer></script>
 {{else}}
 <div class="card unavailable">
-  <svg class="icon unavailable-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 14.75 13.5H1.25z"/><path d="M8 6v3.5M8 11.5v.01"/></svg>
+  <svg class="icon unavailable-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 17.5 16h-15z"/><path d="M10 8v3.5M10 13.8v.01"/></svg>
   <h1>kagent isn't available on this cluster</h1>
   <p>It may not be installed, may not be running, or your account may not have access to it.</p>
   {{with .UI.SupportEmail}}<p class="notice">Contact the platform team at <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p class="notice">Contact your platform team.</p>{{end}}
   <p class="reference">Reference: {{.Check.Outcome}} · {{.Row.DisplayName}}</p>
-  <a class="btn" href="/home">← Back to clusters</a>
+  <a class="btn" href="/home">Back to clusters</a>
 </div>
 {{end}}
 {{end}}

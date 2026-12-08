@@ -8,6 +8,7 @@
   var ds = panel.dataset;
   var chatUrl = ds.chatUrl, csrf = ds.csrf, contextId = ds.contextId;
   var transcriptUrl = ds.transcriptUrl || '', supportEmail = ds.supportEmail || '';
+  var clusterName = ds.clusterName || 'this cluster';
   var log = document.getElementById('log'), msg = document.getElementById('msg');
   var sendBtn = document.getElementById('send'), stopBtn = document.getElementById('stop');
   var count = document.getElementById('count'), convs = document.getElementById('convs');
@@ -15,12 +16,14 @@
   var max = parseInt(msg.getAttribute('maxlength'), 10) || 0;
 
   var SVG = 'http://www.w3.org/2000/svg';
-  var WRENCH = 'M10.5 2.5a3 3 0 0 0-2.9 3.8L2.7 11.2a1.5 1.5 0 0 0 2.1 2.1l4.9-4.9a3 3 0 0 0 3.8-2.9l-1.8 1-1.7-.5-.5-1.7z';
+  var CHEVRON = 'm6 8 4 4 4-4';
   var STOPPED = 'Stopped watching. kagent may still finish this reply; reopen the conversation to see it.';
   var POLL_MS = 5000;
   var POLL_TRIES = 3;       // failed polls in a row before giving up
 
-  var tools = Object.create(null);  // tool id -> {el, out}
+  var tools = Object.create(null);  // tool id -> {el (its Technical details), li, out, group}
+  var steps = null;         // the step group tools are being added to
+  var groups = [];          // every step group in the log
   var ctrl = null;          // AbortController of the running reply
   var locked = false;       // composer stays disabled (session expired, conversation not found)
   var open = null, openText = '';  // agent bubble still receiving partial chunks
@@ -82,40 +85,199 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  function wrench() {
+  function icon(d) {
     var svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('class', 'icon');
-    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('viewBox', '0 0 20 20');
     svg.setAttribute('aria-hidden', 'true');
     var p = document.createElementNS(SVG, 'path');
-    p.setAttribute('d', WRENCH);
+    p.setAttribute('d', d);
     svg.appendChild(p);
     return svg;
   }
 
+  // ---------- Plain-language tool names ----------
+
+  // STEP_NAMES names kagent's common tools for people who don't know
+  // Kubernetes. Other tools get a tidied version of their own name.
+  var STEP_NAMES = {
+    k8s_get_resources: 'Looked up resources',
+    k8s_get_resource_yaml: 'Read a resource definition',
+    k8s_describe_resource: 'Looked at a resource in detail',
+    k8s_get_pod_logs: 'Read app logs',
+    k8s_get_events: 'Checked recent cluster events',
+    k8s_get_available_api_resources: 'Listed what the cluster supports',
+    k8s_get_cluster_configuration: 'Read the cluster configuration',
+    k8s_check_service_connectivity: 'Tested a network connection',
+    k8s_execute_command: 'Ran a command inside an app',
+    k8s_apply_manifest: 'Applied a configuration',
+    k8s_create_resource: 'Created a resource',
+    k8s_delete_resource: 'Deleted a resource',
+    k8s_patch_resource: 'Changed a resource',
+    k8s_label_resource: 'Labelled a resource',
+    k8s_annotate_resource: 'Annotated a resource',
+    k8s_scale: 'Changed how many copies run',
+    k8s_rollout: 'Restarted or rolled back an app',
+    helm_list_releases: 'Listed installed Helm charts',
+    helm_get_release: 'Looked at a Helm chart',
+    helm_upgrade: 'Installed or upgraded a Helm chart',
+    helm_uninstall: 'Removed a Helm chart'
+  };
+
+  // CHANGES explains what a tool that changes the cluster will do, matched
+  // on the words in its name, for the approval card.
+  var CHANGES = [
+    [/uninstall/, 'Removes this Helm chart and everything it installed.'],
+    [/delete|remove/, 'Removes this from the cluster. Some things, like pods, are recreated automatically; others are gone for good.'],
+    [/scale/, 'Changes how many copies of the app run. Setting it to 0 stops the app completely.'],
+    [/rollout|restart/, 'Restarts the app, or moves it back to an earlier version.'],
+    [/exec|command/, 'Runs a command inside a running app.'],
+    [/upgrade|install/, 'Installs or upgrades software on the cluster.'],
+    [/apply|create/, 'Creates or updates things on the cluster from a configuration.'],
+    [/patch|update|edit|set|label|annotate/, 'Changes the settings of something that already exists.']
+  ];
+
+  // FACT_NAMES are friendlier labels for common argument names.
+  var FACT_NAMES = { replicas: 'Copies', resource_type: 'Kind', resource_name: 'Name', namespace: 'Namespace', name: 'Name' };
+
+  // stepName turns a tool name into words: "k8s_get_resources" is "Looked up
+  // resources"; an unknown "helm_rollback" is "Rollback"; a subagent call
+  // ("k8s_agent__NS__helm_agent") is "Asked helm agent".
+  function stepName(name) {
+    name = name || '';
+    if (STEP_NAMES[name]) return STEP_NAMES[name];
+    var ns = name.split('__NS__');
+    if (ns.length > 1) return 'Asked ' + words(ns[ns.length - 1]);
+    var w = words(name.replace(/^(k8s|helm|istio|argo|cilium|kgateway|prometheus|grafana)_/, ''));
+    return w ? w.charAt(0).toUpperCase() + w.slice(1) : 'Tool';
+  }
+
+  function words(s) { return s.replace(/[_-]+/g, ' ').trim(); }
+
+  function changeText(name) {
+    var n = (name || '').toLowerCase();
+    for (var i = 0; i < CHANGES.length; i++) if (CHANGES[i][0].test(n)) return CHANGES[i][1];
+    return '';
+  }
+
+  // facts reads simple arguments (a JSON object of at most 8 strings,
+  // numbers or booleans) as label/value pairs, or returns null.
+  function facts(args) {
+    var o;
+    try { o = JSON.parse(args); } catch (e) { return null; }
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    var keys = Object.keys(o);
+    if (!keys.length || keys.length > 8) return null;
+    var out = [];
+    for (var i = 0; i < keys.length; i++) {
+      var v = o[keys[i]], t = typeof v;
+      if (t !== 'string' && t !== 'number' && t !== 'boolean') return null;
+      var label = FACT_NAMES[keys[i]] || words(keys[i]);
+      out.push([label.charAt(0).toUpperCase() + label.slice(1), String(v)]);
+    }
+    return out;
+  }
+
+  function factList(parent, pairs) {
+    var dl = parent.appendChild(el('dl', 'facts'));
+    pairs.forEach(function (f) {
+      dl.appendChild(el('dt', '', f[0]));
+      dl.appendChild(el('dd', '', f[1]));
+    });
+    return dl;
+  }
+
+  // techDetails is the closed "Technical details" disclosure: the tool's own
+  // name, its arguments and (for steps) its output.
+  function techDetails(parent, name, args, withOutput) {
+    var d = parent.appendChild(el('details', 'tech'));
+    d.appendChild(el('summary', '', 'Technical details'));
+    d.appendChild(el('p', 'tool-label', 'Tool'));
+    d.appendChild(el('pre', '', name || 'tool'));
+    if (args) {
+      d.appendChild(el('p', 'tool-label', 'Arguments'));
+      d.appendChild(el('pre', '', args));
+    }
+    var out = null;
+    if (withOutput) {
+      d.appendChild(el('p', 'tool-label', 'Output'));
+      out = d.appendChild(el('pre'));
+    }
+    return { el: d, out: out };
+  }
+
+  // ---------- Steps (tool calls) ----------
+
+  // stepGroup is the "kagent took N steps" list that tool calls go into:
+  // the last thing in the log, or a new one.
+  function stepGroup() {
+    if (steps && steps.el === log.lastElementChild) return steps;
+    var d = el('details', 'steps');
+    var s = d.appendChild(el('summary'));
+    s.appendChild(el('span', 'steps-dot'));
+    var label = s.appendChild(el('span', 'steps-label'));
+    s.appendChild(icon(CHEVRON)).classList.add('chev');
+    var list = d.appendChild(el('ol', 'steps-list'));
+    steps = { el: append(d), label: label, list: list, items: [] };
+    groups.push(steps);
+    return steps;
+  }
+
+  // labelSteps names the group: what is running, else how many steps and
+  // how many failed.
+  function labelSteps(g) {
+    var running = null, failed = 0;
+    g.items.forEach(function (r) {
+      if (r.li.classList.contains('running')) running = r;
+      if (r.li.classList.contains('failed')) failed++;
+    });
+    g.el.classList.toggle('running', !!running);
+    g.el.classList.toggle('failed', failed > 0);
+    var n = g.items.length;
+    var text = running ? 'Working: ' + running.name
+      : 'kagent took ' + n + (n === 1 ? ' step' : ' steps') + (failed ? ', ' + failed + ' failed' : '');
+    g.label.textContent = text;
+  }
+
   function addTool(t) {
-    var d = el('details', 'tool');
-    var s = el('summary');
-    s.appendChild(wrench());
-    s.appendChild(el('span', '', t.summary ? (t.name || 'tool') + ' · ' + t.summary : (t.name || 'tool')));
-    d.appendChild(s);
-    var body = el('div', 'tool-body');
-    body.appendChild(el('p', 'tool-label', 'Arguments'));
-    body.appendChild(el('pre', '', t.args || ''));
-    body.appendChild(el('p', 'tool-label', 'Output'));
-    var out = body.appendChild(el('pre'));
-    d.appendChild(body);
-    var rec = { el: append(d), out: out };
+    var g = stepGroup();
+    var li = g.list.appendChild(el('li', 'step running'));
+    var body = li.appendChild(el('div', 'step-body'));
+    var name = stepName(t.name);
+    body.appendChild(el('p', 'step-name', name));
+    if (t.summary) body.appendChild(el('p', 'step-sum', t.summary));
+    var td = techDetails(body, t.name, t.args || '', true);
+    var rec = { el: td.el, li: li, out: td.out, group: g, name: name };
+    g.items.push(rec);
+    labelSteps(g);
+    log.scrollTop = log.scrollHeight;
     if (t.id) tools[t.id] = rec;
     return rec;
   }
 
   function fillTool(rec, r) {
     rec.out.textContent = r.result || '';
+    rec.li.classList.remove('running');
     if (r.is_error) {
-      rec.el.classList.add('error');
+      rec.li.classList.add('failed');
       rec.out.classList.add('error');
     }
+    labelSteps(rec.group);
+  }
+
+  // settleSteps ends steps whose result never came (the reply is over):
+  // they stop showing as running.
+  function settleSteps() {
+    groups.forEach(function (g) {
+      var changed = false;
+      g.items.forEach(function (r) {
+        if (r.li.classList.contains('running')) {
+          r.li.classList.remove('running');
+          changed = true;
+        }
+      });
+      if (changed) labelSteps(g);
+    });
   }
 
   function setToolResult(r) {
@@ -141,6 +303,8 @@
   function clearLog() {
     log.replaceChildren();
     tools = Object.create(null);
+    steps = null;
+    groups = [];
     open = last = null;
     pausing = null;
   }
@@ -177,21 +341,27 @@
     return append(card);
   }
 
-  // toolHead draws a tool item's name, its subagent and its arguments
-  // (open unless the item is read-only).
-  function toolHead(parent, it, openArgs) {
+  // toolHead draws a tool item in plain words: its name, what it will do,
+  // its simple arguments, and the raw call under Technical details.
+  function toolHead(parent, it) {
     var head = parent.appendChild(el('p', 'approval-name'));
-    head.appendChild(wrench());
-    head.appendChild(el('span', '', it.name || 'tool'));
-    if (it.subagent) head.appendChild(el('span', 'muted', ' · via ' + it.subagent));
-    if (it.args) {
-      var d = parent.appendChild(el('details', 'approval-args'));
-      d.open = openArgs;
-      d.appendChild(el('summary', '', 'Arguments'));
-      d.appendChild(el('pre', '', it.args));
-    }
+    head.appendChild(el('span', '', stepName(it.name).replace(/^(Looked|Changed|Deleted|Created|Applied|Ran|Restarted|Labelled|Annotated|Installed|Removed|Read|Listed|Tested|Asked|Checked)\b/, function (v) {
+      return PRESENT[v] || v;
+    })));
+    if (it.subagent) head.appendChild(el('span', 'muted', ' via ' + it.subagent));
+    var what = changeText(it.name);
+    if (what) parent.appendChild(el('p', 'approval-what', what));
+    var f = it.args ? facts(it.args) : null;
+    if (f) factList(parent, f);
+    techDetails(parent, it.name, it.args || '', false);
     return head;
   }
+
+  // PRESENT turns a step's past-tense verb into the request's: "Deleted a
+  // resource" is asked for as "Delete a resource".
+  var PRESENT = { Looked: 'Look', Changed: 'Change', Deleted: 'Delete', Created: 'Create', Applied: 'Apply', Ran: 'Run',
+    Restarted: 'Restart', Labelled: 'Label', Annotated: 'Annotate', Installed: 'Install', Removed: 'Remove', Read: 'Read',
+    Listed: 'List', Tested: 'Test', Asked: 'Ask', Checked: 'Check' };
 
   // addApproval draws a decided tool item, read-only: {name, args, subagent,
   // approved, reason}.
@@ -199,7 +369,7 @@
     var card = el('section', 'ask answered approval');
     card.setAttribute('aria-label', 'Tool approval');
     var row = card.appendChild(el('div', 'approval-item'));
-    var head = toolHead(row, it, false);
+    var head = toolHead(row, it);
     head.appendChild(el('span', 'ask-badge approval-badge ' + (it.approved ? 'approve' : 'reject'),
       it.approved ? 'Approved' : 'Rejected'));
     if (!it.approved && it.reason) {
@@ -287,12 +457,17 @@
       card = el('section', 'ask approval');
       card.setAttribute('aria-label', tls.length ? 'Approval request from the agent' : 'Request from the agent');
       // No tool rows (e.g. a credential request): don't ask to approve one.
-      card.appendChild(el('p', 'ask-title', !tls.length ? 'The agent is waiting for you'
-        : tls.length > 1 ? 'Approve these tool calls?' : 'Approve this tool call?'));
+      var head = card.appendChild(el('div', 'approval-head'));
+      head.appendChild(icon('M10 2.5 17.5 16h-15zM10 8v3.5M10 13.8v.01'));
+      var headText = head.appendChild(el('div'));
+      headText.appendChild(el('p', 'ask-title', !tls.length ? 'kagent is waiting for you'
+        : tls.length > 1 ? 'kagent wants to make ' + tls.length + ' changes on ' + clusterName
+          : 'kagent wants to make a change on ' + clusterName));
+      if (tls.length) headText.appendChild(el('p', 'approval-sub', "Nothing changes until you decide. Approve only what you're comfortable with."));
     }
 
     if (p.unsupported) {
-      tls.forEach(function (it) { toolHead(card.appendChild(el('div', 'approval-item')), it, true); });
+      tls.forEach(function (it) { toolHead(card.appendChild(el('div', 'approval-item')), it); });
       if (qi) {
         if (tls.length) card.appendChild(el('p', 'ask-title', 'Questions for you'));
         (qi.questions || []).forEach(function (qu, i) {
@@ -304,14 +479,14 @@
       return pausing;
     }
 
-    var submit = button(tls.length ? 'Submit' : 'Submit answers', 'btn btn-primary');
+    var submit = button(tls.length ? (tls.length > 1 ? 'Send decisions' : 'Send decision') : 'Send answers', 'btn btn-primary');
     var skip = button('Skip', 'btn');
     skip.title = tls.length ? 'Skip the questions; the tools are sent as set' : 'Let the agent continue without answers';
     var rejectAll = button('Reject all', 'btn');
     var rows = tls.map(function (it) {
       var r = { it: it, dec: '' };
       var row = card.appendChild(el('div', 'approval-item'));
-      toolHead(row, it, true);
+      toolHead(row, it);
       var group = row.appendChild(el('div', 'ask-choices approval-toggle'));
       group.setAttribute('role', 'group');
       group.setAttribute('aria-label', 'Decision for ' + (it.name || 'tool'));
@@ -457,7 +632,8 @@
     msg.disabled = sendBtn.disabled = state !== 'idle';
     sendBtn.hidden = state === 'streaming';
     stopBtn.hidden = state !== 'streaming';
-    msg.placeholder = pausing ? 'Respond to the request above to continue' : placeholder;
+    msg.placeholder = pausing ? 'Answer the request above to continue' : placeholder;
+    panel.classList.toggle('paused', !!pausing);
     if (pausing) pausing.update();
   }
 
@@ -732,6 +908,7 @@
       if (body.decisions && streamed && !signal.aborted) reload = true;
     } finally {
       ctrl = null;
+      settleSteps();
       if (locked) {
         // session expired: stay disabled
       } else if (reload) {
@@ -781,7 +958,7 @@
     scale.setAttribute('role', 'group');
     scale.setAttribute('aria-label', 'Rating from 1 (poor) to 5 (excellent)');
     var btns = [1, 2, 3, 4, 5].map(function (n) {
-      var b = el('button', '', String(n));
+      var b = el('button', '', n === 1 ? '1 Poor' : n === 5 ? '5 Excellent' : String(n));
       b.type = 'button';
       b.setAttribute('aria-pressed', 'false');
       b.addEventListener('click', function () {
@@ -903,8 +1080,11 @@
   function renderTranscript(tr) {
     var atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
     var top = log.scrollTop;
-    var opened = Object.create(null);
-    for (var id in tools) if (tools[id].el.open) opened[id] = true;
+    var opened = Object.create(null), openGroups = Object.create(null);
+    for (var id in tools) {
+      if (tools[id].el.open) opened[id] = true;
+      if (tools[id].group.el.open) openGroups[id] = true;
+    }
     log.setAttribute('aria-busy', 'true');
     clearLog();
     (tr.turns || []).forEach(function (t) {
@@ -916,6 +1096,7 @@
           var rec = addTool(it);
           fillTool(rec, it);
           if (it.id && opened[it.id]) rec.el.open = true;
+          if (it.id && openGroups[it.id]) rec.group.el.open = true;
         } else if (it.kind === 'notice') {
           addNotice(it.text);
         } else if (it.kind === 'ask') {
@@ -1045,6 +1226,14 @@
   // ---------- Wiring ----------
 
   sendBtn.addEventListener('click', send);
+  // Starter questions on a new conversation send their full question.
+  var starters = log.querySelectorAll('button.starter[data-prompt]');
+  for (var si = 0; si < starters.length; si++) {
+    starters[si].addEventListener('click', function (e) {
+      msg.value = e.currentTarget.dataset.prompt;
+      send();
+    });
+  }
   stopBtn.addEventListener('click', function () { if (ctrl) ctrl.abort(); });
   msg.addEventListener('input', updateCount);
   msg.addEventListener('keydown', function (e) {

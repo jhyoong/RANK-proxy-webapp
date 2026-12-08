@@ -1,5 +1,5 @@
 {{/* Page shells. Each page template starts with {{template "shell" .}} (inner
-pages: navy top bar, breadcrumb, user menu) or {{template "bare" .}} (login and
+pages: top bar, breadcrumb, user menu) or {{template "bare" .}} (login and
 signed-out pages: no top bar, full height), then defines "content". Inner pages
 may define "crumbs" as <li> items after the brand. */}}
 {{define "head"}}<!doctype html>
@@ -8,17 +8,21 @@ may define "crumbs" as <li> items after the brand. */}}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kagent portal</title>
+<link rel="preload" href="/static/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/style.css">
 </head>{{end}}
+
+{{/* The product mark: a speech bubble on a teal tile. */}}
+{{define "mark"}}<span class="mark-glyph"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3A2.5 2.5 0 0 1 4 10.5z"/><path d="M7.5 8h.01M10 8h.01M12.5 8h.01"/></svg></span>{{end}}
 
 {{define "shell"}}{{template "head" .}}
 <body class="app">
 <header class="topbar">
-  <a class="brand" href="/home">kagent portal</a>
+  <a class="brand" href="/home">{{template "mark"}}<span class="brand-name">kagent portal</span></a>
   <nav aria-label="Breadcrumb"><ol class="crumbs">{{block "crumbs" .}}{{end}}</ol></nav>
   {{with .Session}}
   <details class="user-menu">
-    <summary><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="3"/><path d="M2.5 14c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5"/></svg><span class="user-name">{{.Username}}</span></summary>
+    <summary><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="user-name">{{.Username}}</span><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary>
     <div class="user-menu-panel">
       <p class="user-menu-who">Signed in as <strong>{{.Username}}</strong></p>
       {{with $.UI.SupportEmail}}<p>Support: <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p>Need help? Contact your platform team.</p>{{end}}
@@ -33,7 +37,8 @@ may define "crumbs" as <li> items after the brand. */}}
   {{end}}
 </header>
 <main>{{template "content" .}}</main>
-{{if .Session}}<footer class="site-footer">{{template "feedback-link" (feedbackLink . "footer")}}</footer>{{end}}
+{{/* The chat page has its own feedback link in the sidebar: no footer there. */}}
+{{if and .Session (ne .Check.Outcome "ready")}}<footer class="site-footer">{{template "feedback-link" (feedbackLink . "footer")}}</footer>{{end}}
 </body>
 </html>{{end}}
 
