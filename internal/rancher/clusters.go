@@ -154,3 +154,56 @@ func (c *Client) AgentCard(ctx context.Context, bearer, clusterID, namespace, se
 	}
 	return Card{Name: resp.Name, Description: resp.Description, Version: resp.Version, Streaming: resp.Capabilities.Streaming}, nil
 }
+
+// AgentInfo is one agent from kagent's agent list.
+type AgentInfo struct {
+	Namespace, Name, Description string
+	// Ready is kagent's deploymentReady && accepted.
+	Ready bool
+}
+
+// maxAgentsBody caps kagent's agent list: each entry carries the full Agent
+// resource and its tools, so it is larger than most responses.
+const maxAgentsBody = 8 << 20
+
+// ListAgents reads kagent's agent list (GET /api/agents) through the
+// Kubernetes service proxy. kagent lists every agent it watches, for any
+// caller; entries without a namespace or name are dropped.
+func (c *Client) ListAgents(ctx context.Context, bearer, clusterID, namespace, service string) ([]AgentInfo, error) {
+	e := url.PathEscape
+	path := "/k8s/clusters/" + e(clusterID) + "/api/v1/namespaces/" + e(namespace) + "/services/" + e(service) +
+		"/proxy/api/agents"
+	var resp struct {
+		Error   bool   `json:"error"`
+		Message string `json:"message"`
+		Data    []struct {
+			Agent struct {
+				Metadata struct {
+					Namespace string `json:"namespace"`
+					Name      string `json:"name"`
+				} `json:"metadata"`
+				Spec struct {
+					Description string `json:"description"`
+				} `json:"spec"`
+			} `json:"agent"`
+			DeploymentReady bool `json:"deploymentReady"`
+			Accepted        bool `json:"accepted"`
+		} `json:"data"`
+	}
+	if err := c.doLimit(ctx, http.MethodGet, path, nil, bearer, nil, &resp, maxAgentsBody); err != nil {
+		return nil, err
+	}
+	if resp.Error {
+		return nil, &BadResponseError{Code: http.StatusOK, msg: "kagent error listing agents: " + resp.Message}
+	}
+	out := make([]AgentInfo, 0, len(resp.Data))
+	for _, d := range resp.Data {
+		m := d.Agent.Metadata
+		if m.Namespace == "" || m.Name == "" {
+			continue
+		}
+		out = append(out, AgentInfo{Namespace: m.Namespace, Name: m.Name, Description: d.Agent.Spec.Description,
+			Ready: d.DeploymentReady && d.Accepted})
+	}
+	return out, nil
+}

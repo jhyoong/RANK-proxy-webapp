@@ -52,14 +52,15 @@ type Authn interface {
 // Clusters is what the web layer needs from clusters.Service.
 type Clusters interface {
 	List(ctx context.Context, sites []auth.SiteResult) *clusters.Listing
-	Check(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal string) clusters.CheckResult
+	Check(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal string, agent config.AgentRef) clusters.CheckResult
+	Agents(ctx context.Context, sites []auth.SiteResult, row clusters.Row, current config.AgentRef) clusters.AgentList
 }
 
 // History is what the web layer needs from history.Service.
 type History interface {
-	List(ctx context.Context, sites []auth.SiteResult, row clusters.Row) ([]history.Conversation, error)
-	Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) (history.Transcript, error)
-	Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, contextID, taskID string) (*a2a.Pause, error)
+	List(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]history.Conversation, error)
+	Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) (history.Transcript, error)
+	Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, contextID, taskID string) (*a2a.Pause, error)
 }
 
 type server struct {
@@ -236,6 +237,15 @@ type pageData struct {
 	ContextID     string
 	MaxMessage    int
 	MaxDurationMS int64
+	// Cluster page: the agent the page is open on, its picker label, the
+	// query that selects it ("" for the default, else "agent=ns/name"), the
+	// picker's entries and the page for the default agent.
+	Agent        config.AgentRef
+	AgentLabel   string
+	AgentQuery   template.URL // built from a validated AgentRef only
+	Agents       []agentOption
+	DefaultAgent string
+	PageHref     string // this page: agent and open conversation
 	// Feedback page: the form's values, or Sent for the thanks card.
 	Feedback feedbackForm
 	// Path is the request's path and query (the chat strip's page).
@@ -537,10 +547,18 @@ func (s *server) cluster(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	// A bad or repeated ?c= is dropped rather than shown as an error.
+	page := "/clusters/" + url.PathEscape(r.PathValue("site")) + "/" + url.PathEscape(r.PathValue("id"))
+	// A bad or repeated ?agent= falls back to the default agent, and a bad or
+	// repeated ?c= is dropped, rather than shown as an error.
+	agent, agentOK := s.agentParam(r)
+	if !agentOK {
+		http.Redirect(w, r, page, http.StatusSeeOther)
+		return
+	}
+	aq := s.agentQuery(agent)
 	cs, hasC := r.URL.Query()["c"]
 	if hasC && (len(cs) != 1 || !a2a.ValidUUID(cs[0])) {
-		http.Redirect(w, r, "/clusters/"+url.PathEscape(r.PathValue("site"))+"/"+url.PathEscape(r.PathValue("id")), http.StatusSeeOther)
+		http.Redirect(w, r, withQuery(page, aq), http.StatusSeeOther)
 		return
 	}
 	row, found := s.listing(r, sess).Find(r.PathValue("site"), r.PathValue("id"))
@@ -548,30 +566,51 @@ func (s *server) cluster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cluster not found", http.StatusNotFound)
 		return
 	}
-	res := s.cl.Check(r.Context(), sess.Sites, row, sess.Principal)
+	res := s.cl.Check(r.Context(), sess.Sites, row, sess.Principal, agent)
 	if res.Outcome == clusters.OutcomeExpired {
 		s.expireRedirect(w, r, sess)
 		return
 	}
-	d := pageData{Session: sess, Row: row, Check: res}
+	d := pageData{Session: sess, Row: row, Check: res, Agent: agent, AgentLabel: agent.Name, AgentQuery: template.URL(aq), DefaultAgent: page}
 	if res.Outcome != clusters.OutcomeReady {
 		s.render(w, r, http.StatusOK, "cluster", d)
 		return
 	}
-	convs, err := s.hist.List(r.Context(), sess.Sites, row)
+	// The picker's list doesn't depend on the history, so read both at once.
+	var agents clusters.AgentList
+	agentsDone := make(chan struct{})
+	go func() {
+		defer close(agentsDone)
+		agents = s.cl.Agents(r.Context(), sess.Sites, row, agent)
+	}()
+	convs, err := s.hist.List(r.Context(), sess.Sites, row, agent)
+	<-agentsDone
+	d.Agents, d.AgentLabel = agentOptions(page, agents.Agents, agent, s.cfg.Kagent.Default())
 	switch {
 	case errors.Is(err, history.ErrExpired):
 		s.expireRedirect(w, r, sess)
 		return
 	case errors.Is(err, history.ErrForbidden):
 		d.HistoryError = "unavailable"
+	case errors.Is(err, history.ErrNotListed):
+		// Shown as an empty list. kagent also answers 404 when its database
+		// is down, so this list can't rule out ?c= below.
 	case err != nil:
 		s.log.Warn("conversation list failed", "event", "history_failed", "site", row.Site, "cluster", row.ID, "err", err)
 		d.HistoryError = "failed"
 	}
 	d.Conversations = convs
 	if hasC {
+		// A conversation opens only under the agent it belongs to.
+		if err == nil && !slices.ContainsFunc(convs, func(c history.Conversation) bool { return c.ID == cs[0] }) {
+			http.Redirect(w, r, withQuery(page, aq), http.StatusSeeOther)
+			return
+		}
 		d.Current = cs[0]
+	}
+	d.PageHref = withQuery(page, aq)
+	if d.Current != "" {
+		d.PageHref = page + pageQuery(aq, d.Current)
 	}
 	d.ContextID = d.Current
 	if d.ContextID == "" {

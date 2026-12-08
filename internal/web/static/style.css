@@ -36,10 +36,12 @@
  *                     input#sidebar-toggle (visually hidden, before .chat-layout) and label.sidebar-toggle
  *   .sidebar          .btn-new, ul#convs > li > a ([aria-current="page"]; span.title, span.when), li.group,
  *                     .sidebar-foot (.sidebar-note, .sidebar-feedback)
- *   .chat-head        h1 (cluster name), .chat-site, Open in Rancher
+ *   .chat-head        h1 (cluster name), .chat-site, .agent-picker (details > summary + ul.agent-menu,
+ *                     or span.agent-single when only one agent), Open in Rancher
  *   #log              the conversation column: .start (new conversation: h2, p, .starters > button.starter),
  *                     .msg-user (teal-tint bubble), .msg-agent.md (unboxed prose), details.steps (tool calls),
- *                     section.ask (questions), section.ask.approval (tool approvals), .notice
+ *                     section.ask (questions), section.ask.approval (tool approvals), .notice,
+ *                     .thinking (last while a reply runs: .spinner, .thinking-label, .thinking-time)
  *   details.steps     summary (.steps-dot, .steps-label, .chev) + ol.steps-list > li.step(.running|.failed)
  *                     > .step-body (.step-name, .step-sum, details.tech > .tool-label + pre)
  *   .approval         .approval-head (icon, .ask-title, .approval-sub), .approval-item (.approval-name,
@@ -486,6 +488,48 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
 .chat-site { font-size: .875rem; color: var(--pewter); white-space: nowrap; }
 .chat-head .btn { margin-left: auto; }
 
+/* Agent picker: closed, it is one small pill beside the cluster name. */
+.agent-picker { position: relative; min-width: 0; font-size: .875rem; }
+.agent-picker summary, .agent-single {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 2px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.agent-picker summary { cursor: pointer; list-style: none; }
+.agent-picker summary::-webkit-details-marker { display: none; }
+.agent-picker summary:hover, .agent-picker[open] summary { border-color: var(--pewter); }
+.agent-picker[open] summary .icon { rotate: 180deg; }
+.agent-key { color: var(--pewter); }
+.agent-name { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.agent-menu {
+  position: absolute;
+  z-index: 10;
+  left: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  min-width: 14rem;
+  max-width: min(24rem, 80vw);
+  max-height: 60vh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--white);
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  box-shadow: 0 12px 32px -12px rgba(30, 43, 47, .3);
+}
+.agent-menu a { display: flex; flex-direction: column; padding: 8px 10px; color: var(--ink); text-decoration: none; border-radius: var(--r-sm); }
+.agent-menu a:hover { background: var(--paper); }
+.agent-menu a[aria-current] { background: var(--lagoon-tint); }
+.agent-opt-name { font-weight: 600; overflow-wrap: anywhere; }
+.agent-opt-desc { overflow: hidden; color: var(--pewter); text-overflow: ellipsis; white-space: nowrap; }
+
 /* The conversation is one centred column inside the full-width scroll area. */
 #log {
   flex: 1;
@@ -530,6 +574,34 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
   border-radius: 18px 18px 4px 18px;
 }
 .msg-agent { font-size: 1.03rem; line-height: 1.65; }
+
+/* Waiting for the agent: last in the log while a reply runs. */
+.thinking { display: flex; align-items: center; gap: 10px; font-size: .95rem; color: var(--pewter); }
+.thinking-time { font-variant-numeric: tabular-nums; }
+.spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--lagoon-tint);
+  border-top-color: var(--lagoon);
+  border-radius: 50%;
+}
+.btn-stop::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--rule);
+  border-top-color: var(--lagoon);
+  border-radius: 50%;
+}
+/* The spinner is the only sign a silent reply is still running, so it turns
+   even with reduced motion, just slower. transform, not rotate, for older
+   browsers. */
+.spinner, .btn-stop::before { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .btn-stop::before { animation-duration: 2s; }
+}
 
 /* Tool calls: one "kagent took N steps" group per run of calls. */
 .steps { align-self: stretch; font-size: .95rem; border: 1px solid var(--rule); border-radius: var(--r); }
@@ -719,6 +791,8 @@ fieldset.ask-q:disabled { opacity: .55; }
 @media (max-width: 600px) {
   .chat-head { padding: 8px 16px; }
   .chat-head .btn { display: none; }
+  .agent-key { display: none; }
+  .agent-name { max-width: 8rem; }
   #log { padding: 20px 16px; }
   .composer-wrap { padding: 8px 12px 12px; }
   .feedback-strip { width: calc(100% - 24px); }

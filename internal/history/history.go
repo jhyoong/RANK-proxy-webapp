@@ -1,4 +1,4 @@
-// Package history reads past kagent conversations for one agent through
+// Package history reads past kagent conversations of an agent through
 // Rancher, as the user, and turns them into transcripts. It sends kagent no
 // user_id, so every user with access to the agent sees the same history.
 package history
@@ -23,6 +23,12 @@ var (
 	ErrNotFound  = errors.New("history: not found")
 	ErrExpired   = errors.New("history: expired")
 	ErrForbidden = errors.New("history: forbidden")
+
+	// ErrNotListed means kagent answered the session list with 404. It does
+	// for an agent its database doesn't have, and also when its database is
+	// unreachable, so the empty list says nothing about which conversations
+	// exist. List returns it with an empty, non-nil list.
+	ErrNotListed = errors.New("history: kagent did not list the agent's sessions")
 
 	// ErrNotPaused means the task isn't the conversation's last, or isn't
 	// waiting for a decision.
@@ -112,15 +118,15 @@ func (s *Service) get(ctx context.Context, c *rancher.Client, bearer, path strin
 	return w.Data, nil
 }
 
-// List returns up to 50 conversations for the configured agent, newest first.
+// List returns up to 50 conversations of agent, newest first.
 // Sessions whose id isn't a UUID are skipped: the portal can't open them.
-// An agent kagent doesn't know (404) has no conversations. Each call logs one
+// On kagent's 404 it returns an empty list and ErrNotListed. Each call logs one
 // event=history_list line (counts and outcome, no titles), so an empty
 // sidebar can be explained.
-func (s *Service) List(ctx context.Context, sites []auth.SiteResult, row clusters.Row) ([]Conversation, error) {
-	out, st, err := s.list(ctx, sites, row)
+func (s *Service) List(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]Conversation, error) {
+	out, st, err := s.list(ctx, sites, row, agent)
 	args := []any{"event", "history_list", "site", row.Site, "cluster", row.ID,
-		"agent", s.kagent.AgentNamespace + "/" + s.kagent.AgentName, "result", st.result}
+		"agent", agent.String(), "result", st.result}
 	if st.result == "ok" {
 		args = append(args, "sessions", st.sessions, "shown", len(out), "skipped_ids", st.skipped)
 	}
@@ -129,6 +135,9 @@ func (s *Service) List(ctx context.Context, sites []auth.SiteResult, row cluster
 	}
 	if st.body != "" {
 		args = append(args, "kagent_body", st.body)
+	}
+	if st.result == "not-found" {
+		err = ErrNotListed
 	}
 	if err != nil && st.result == "error" {
 		args = append(args, "err", err.Error())
@@ -150,13 +159,13 @@ type listStats struct {
 	skipped  int    // of those, ids the portal can't open
 }
 
-func (s *Service) list(ctx context.Context, sites []auth.SiteResult, row clusters.Row) ([]Conversation, listStats, error) {
+func (s *Service) list(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]Conversation, listStats, error) {
 	c, bearer, err := s.client(sites, row)
 	if err != nil {
 		return nil, listStats{result: "expired"}, err
 	}
 	e := url.PathEscape
-	path := s.base(row) + "agent/" + e(s.kagent.AgentNamespace) + "/" + e(s.kagent.AgentName)
+	path := s.base(row) + "agent/" + e(agent.Namespace) + "/" + e(agent.Name)
 	data, err := s.get(ctx, c, bearer, path, maxListBody)
 	if err != nil {
 		st := listStats{result: "error"}
@@ -222,9 +231,10 @@ func capRunes(s string, n int) string {
 }
 
 // fetchTasks returns the tasks JSON of conversation id, which must be one
-// List returns. It does not check who owns the conversation (spec 6.3 step 3).
-func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) ([]byte, error) {
-	list, _, err := s.list(ctx, sites, row)
+// List returns for agent: a conversation is only read through the agent it
+// belongs to. It does not check who owns the conversation (spec 6.3 step 3).
+func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) ([]byte, error) {
+	list, _, err := s.list(ctx, sites, row, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -246,9 +256,9 @@ func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row c
 	return data, nil
 }
 
-// Transcript returns conversation id, which must be one List returns.
-func (s *Service) Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) (Transcript, error) {
-	data, err := s.fetchTasks(ctx, sites, row, id)
+// Transcript returns conversation id, which must be one List returns for agent.
+func (s *Service) Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) (Transcript, error) {
+	data, err := s.fetchTasks(ctx, sites, row, agent, id)
 	if err != nil {
 		return Transcript{}, err
 	}
@@ -256,9 +266,10 @@ func (s *Service) Transcript(ctx context.Context, sites []auth.SiteResult, row c
 }
 
 // Paused re-reads what taskID is waiting on, from kagent. taskID must be the
-// conversation's last task and be input-required, else ErrNotPaused.
-func (s *Service) Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, contextID, taskID string) (*a2a.Pause, error) {
-	data, err := s.fetchTasks(ctx, sites, row, contextID)
+// conversation's last task and be input-required, else ErrNotPaused. The
+// conversation must be one List returns for agent.
+func (s *Service) Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, contextID, taskID string) (*a2a.Pause, error) {
+	data, err := s.fetchTasks(ctx, sites, row, agent, contextID)
 	if err != nil {
 		return nil, err
 	}

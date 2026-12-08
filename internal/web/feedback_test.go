@@ -12,6 +12,7 @@ import (
 
 	"github.com/jhyoong/RANK-proxy-webapp/internal/a2a"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/clusters"
+	"github.com/jhyoong/RANK-proxy-webapp/internal/history"
 )
 
 const fbConv = "9b1e2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
@@ -27,6 +28,7 @@ type fbHarness struct {
 func newFB(t *testing.T) fbHarness {
 	t.Helper()
 	hs := newHarness(t, true)
+	hs.hist.convs = []history.Conversation{{ID: fbConv, Title: "a conversation"}}
 	buf := &syncBuf{}
 	hs.srv.log = slog.New(slog.NewJSONHandler(buf, nil))
 	c := hs.login(t)

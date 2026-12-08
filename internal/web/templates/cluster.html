@@ -5,12 +5,12 @@
 <input type="checkbox" id="sidebar-toggle">
 <div class="chat-layout">
   <aside class="sidebar" aria-label="Conversations">
-    <a class="btn btn-new" href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New conversation</a>
+    <a class="btn btn-new" href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}{{with .AgentQuery}}?{{.}}{{end}}"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New conversation</a>
     {{if eq .HistoryError "unavailable"}}<p class="notice">Conversation history isn't available for your account</p>
-    {{else if eq .HistoryError "failed"}}<p class="notice">Couldn't load conversation history. <a href="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}{{with .Current}}?c={{.}}{{end}}">Retry</a></p>
+    {{else if eq .HistoryError "failed"}}<p class="notice">Couldn't load conversation history. <a href="{{.PageHref}}">Retry</a></p>
     {{end}}
     <ul id="convs">
-      {{range .Conversations}}<li><a href="?c={{.ID}}" data-updated="{{rfc3339 .Updated}}"{{if eq .ID $.Current}} aria-current="page"{{end}}>{{.Title}}</a></li>
+      {{range .Conversations}}<li><a href="?{{with $.AgentQuery}}{{.}}&{{end}}c={{.ID}}" data-updated="{{rfc3339 .Updated}}"{{if eq .ID $.Current}} aria-current="page"{{end}}>{{.Title}}</a></li>
       {{end}}
     </ul>
     <div class="sidebar-foot">
@@ -18,10 +18,17 @@
       <p class="sidebar-feedback">{{template "feedback-link" (feedbackLink . "footer")}}</p>
     </div>
   </aside>
-  <section id="chat" class="chat-main" data-chat-url="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}/chat"{{with .Current}} data-transcript-url="/clusters/{{esc $.Row.Site}}/{{esc $.Row.ID}}/conversations/{{.}}"{{end}} data-csrf="{{.Session.CSRF}}" data-context-id="{{.ContextID}}" data-cluster-name="{{.Row.DisplayName}}" data-support-email="{{.UI.SupportEmail}}" data-max-duration-ms="{{.MaxDurationMS}}" data-feedback-url="{{if not .UI.FeedbackURL}}/feedback{{end}}" data-page="{{.Path}}">
+  <section id="chat" class="chat-main" data-chat-url="/clusters/{{esc .Row.Site}}/{{esc .Row.ID}}/chat" data-agent-query="{{.AgentQuery}}"{{with .Current}} data-transcript-url="/clusters/{{esc $.Row.Site}}/{{esc $.Row.ID}}/conversations/{{.}}{{with $.AgentQuery}}?{{.}}{{end}}"{{end}} data-csrf="{{.Session.CSRF}}" data-context-id="{{.ContextID}}" data-cluster-name="{{.Row.DisplayName}}" data-support-email="{{.UI.SupportEmail}}" data-max-duration-ms="{{.MaxDurationMS}}" data-feedback-url="{{if not .UI.FeedbackURL}}/feedback{{end}}" data-page="{{.Path}}">
     <div class="chat-head">
       <label class="sidebar-toggle" for="sidebar-toggle"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/></svg><span class="sr-only">Conversations</span></label>
       <h1>{{.Row.DisplayName}}</h1><span class="chat-site">on {{.Row.Site}}</span>
+      {{if gt (len .Agents) 1}}<details class="agent-picker">
+        <summary aria-label="Agent: {{.AgentLabel}}. Change agent"><span class="agent-key">Agent</span><span class="agent-name">{{.AgentLabel}}</span><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary>
+        <ul class="agent-menu">
+          {{range .Agents}}<li><a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}><span class="agent-opt-name">{{.Label}}</span>{{with .Description}}<span class="agent-opt-desc">{{.}}</span>{{end}}</a></li>
+          {{end}}
+        </ul>
+      </details>{{else}}<span class="agent-picker agent-single"><span class="agent-key">Agent</span><span class="agent-name">{{.AgentLabel}}</span></span>{{end}}
       {{with rancherURL .Row.Site .Row.ID}}<a class="btn btn-sm" href="{{.}}" target="_blank" rel="noopener noreferrer">Open in Rancher</a>{{end}}
     </div>
     <div id="log" aria-live="polite">{{if not .Current}}
@@ -39,7 +46,7 @@
     {{if not .UI.FeedbackURL}}<div id="feedback-strip" class="feedback-strip" hidden></div>{{end}}
     <div class="composer-wrap">
       <div class="composer">
-        <textarea id="msg" maxlength="{{.MaxMessage}}" rows="1" placeholder="Ask kagent about {{.Row.DisplayName}}" aria-label="Message"></textarea>
+        <textarea id="msg" maxlength="{{.MaxMessage}}" rows="1" placeholder="Ask {{if .AgentQuery}}{{.AgentLabel}}{{else}}kagent{{end}} about {{.Row.DisplayName}}" aria-label="Message"></textarea>
         <button id="stop" type="button" class="btn btn-stop" hidden>Stop</button>
         <button id="send" type="button" class="btn btn-primary btn-send"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg><span class="sr-only">Send</span></button>
       </div>
@@ -52,10 +59,16 @@
 {{else}}
 <div class="card unavailable">
   <svg class="icon unavailable-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 17.5 16h-15z"/><path d="M10 8v3.5M10 13.8v.01"/></svg>
+  {{if eq .Check.Outcome "agent-not-found"}}
+  <h1>The agent {{.AgentLabel}} isn't available on this cluster</h1>
+  <p>It may have been removed or renamed. kagent itself is running here.</p>
+  <p><a class="btn btn-primary" href="{{.DefaultAgent}}">Use the default agent</a></p>
+  {{else}}
   <h1>kagent isn't available on this cluster</h1>
   <p>It may not be installed, may not be running, or your account may not have access to it.</p>
+  {{end}}
   {{with .UI.SupportEmail}}<p class="notice">Contact the platform team at <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p class="notice">Contact your platform team.</p>{{end}}
-  <p class="reference">Reference: {{.Check.Outcome}} · {{.Row.DisplayName}}</p>
+  <p class="reference">Reference: {{.Check.Outcome}} · {{.Row.DisplayName}}{{with .AgentQuery}} · {{$.Agent.String}}{{end}}</p>
   <a class="btn" href="/home">Back to clusters</a>
 </div>
 {{end}}

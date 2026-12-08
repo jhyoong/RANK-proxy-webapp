@@ -95,6 +95,35 @@ func TestLoad_KagentDefaults(t *testing.T) {
 	}
 }
 
+func TestLoad_FallbackAgents(t *testing.T) {
+	c, err := Load(writeConfig(t, "kagent:\n  agent_name: k8s-agent\n  agent_namespace: kagent\n  agents:\n    - name: helm-agent\n    - namespace: team-a\n      name: db.agent\n"+sitesOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []AgentRef{{"kagent", "helm-agent"}, {"team-a", "db.agent"}}
+	if len(c.Kagent.Agents) != 2 || c.Kagent.Agents[0] != want[0] || c.Kagent.Agents[1] != want[1] {
+		t.Fatalf("agents = %+v, want %+v", c.Kagent.Agents, want)
+	}
+	if d := c.Kagent.Default(); d != (AgentRef{"kagent", "k8s-agent"}) {
+		t.Fatalf("default = %+v", d)
+	}
+}
+
+func TestParseAgentRef(t *testing.T) {
+	for _, s := range []string{"kagent/k8s-agent", "team-a/db.agent", "a/b", "ns1/x"} {
+		if a, ok := ParseAgentRef(s); !ok || a.String() != s {
+			t.Errorf("ParseAgentRef(%q) = %+v, %v", s, a, ok)
+		}
+	}
+	long := strings.Repeat("a", 64)
+	for _, s := range []string{"", "x", "/x", "x/", "a/b/c", "A/b", "a/B", "-a/b", "a-/b", "a/-b", "a/b.", "a/.b",
+		"a.b/c", "a/b%2Fc", "a/b?c", "a/b#c", "a/b c", long + "/x", "x/" + long, "ns/" + "é"} {
+		if a, ok := ParseAgentRef(s); ok {
+			t.Errorf("ParseAgentRef(%q) = %+v, want invalid", s, a)
+		}
+	}
+}
+
 func TestLoad_IncludeLocal(t *testing.T) {
 	c, err := Load(writeConfig(t, "clusters:\n  include_local: true\n"+minimal))
 	if err != nil {
@@ -172,6 +201,10 @@ func TestLoad_Rejects(t *testing.T) {
 		{"chat idle > max", "chat:\n  idle_timeout: 40m\n  max_duration: 30m\n" + minimal, "idle_timeout"},
 		{"unknown chat key", "chat:\n  mode: send\n" + minimal, "mode"},
 		{"unknown clusters key", "clusters:\n  include_remote: true\n" + minimal, "include_remote"},
+		{"fallback agent no name", "kagent:\n  agent_name: x\n  agents:\n    - namespace: team\n" + sitesOnly, "kagent.agents[0]"},
+		{"fallback agent bad name", "kagent:\n  agent_name: x\n  agents:\n    - name: Team_Agent\n" + sitesOnly, "kagent.agents[0]"},
+		{"fallback agent bad namespace", "kagent:\n  agent_name: x\n  agents:\n    - namespace: a/b\n      name: y\n" + sitesOnly, "kagent.agents[0]"},
+		{"fallback agent unknown key", "kagent:\n  agent_name: x\n  agents:\n    - nme: y\n" + sitesOnly, "nme"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

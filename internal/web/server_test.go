@@ -93,12 +93,18 @@ func okResult() auth.Result {
 		{Site: "site-3", Status: auth.StatusUnavailable, Error: "connection refused"}}}
 }
 
+// testDefaultAgent is the harness's configured kagent agent.
+var testDefaultAgent = config.AgentRef{Namespace: "kagent", Name: "default-agent"}
+
 type stubClusters struct {
-	listing    *clusters.Listing
-	check      clusters.CheckResult
-	listCalls  int
-	checkCalls int
-	now        func() time.Time
+	listing     *clusters.Listing
+	check       clusters.CheckResult
+	listCalls   int
+	checkCalls  int
+	checkAgent  config.AgentRef
+	agents      clusters.AgentList // nil Agents: just the default and current
+	agentsCalls int
+	now         func() time.Time
 }
 
 func (s *stubClusters) List(_ context.Context, _ []auth.SiteResult) *clusters.Listing {
@@ -108,9 +114,22 @@ func (s *stubClusters) List(_ context.Context, _ []auth.SiteResult) *clusters.Li
 	return &l
 }
 
-func (s *stubClusters) Check(_ context.Context, _ []auth.SiteResult, _ clusters.Row, _ string) clusters.CheckResult {
+func (s *stubClusters) Check(_ context.Context, _ []auth.SiteResult, _ clusters.Row, _ string, agent config.AgentRef) clusters.CheckResult {
 	s.checkCalls++
+	s.checkAgent = agent
 	return s.check
+}
+
+func (s *stubClusters) Agents(_ context.Context, _ []auth.SiteResult, _ clusters.Row, current config.AgentRef) clusters.AgentList {
+	s.agentsCalls++
+	if s.agents.Agents != nil {
+		return s.agents
+	}
+	l := clusters.AgentList{Agents: []clusters.Agent{{Ref: testDefaultAgent}}, Source: clusters.AgentSourceNone}
+	if current != testDefaultAgent {
+		l.Agents = append(l.Agents, clusters.Agent{Ref: current})
+	}
+	return l
 }
 
 func defaultListing() *clusters.Listing {
@@ -139,26 +158,30 @@ type stubHistory struct {
 	paused    *a2a.Pause
 	pausedErr error
 	calls     []string // "list", "transcript:<id>" or "paused:<task>"
+	agents    []string // the agent of each call, as ns/name
 }
 
-func (s *stubHistory) List(_ context.Context, _ []auth.SiteResult, _ clusters.Row) ([]history.Conversation, error) {
+func (s *stubHistory) List(_ context.Context, _ []auth.SiteResult, _ clusters.Row, agent config.AgentRef) ([]history.Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, "list")
+	s.agents = append(s.agents, agent.String())
 	return s.convs, s.listErr
 }
 
-func (s *stubHistory) Transcript(_ context.Context, _ []auth.SiteResult, _ clusters.Row, id string) (history.Transcript, error) {
+func (s *stubHistory) Transcript(_ context.Context, _ []auth.SiteResult, _ clusters.Row, agent config.AgentRef, id string) (history.Transcript, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, "transcript:"+id)
+	s.agents = append(s.agents, agent.String())
 	return s.tr, s.trErr
 }
 
-func (s *stubHistory) Paused(_ context.Context, _ []auth.SiteResult, _ clusters.Row, _, taskID string) (*a2a.Pause, error) {
+func (s *stubHistory) Paused(_ context.Context, _ []auth.SiteResult, _ clusters.Row, agent config.AgentRef, _, taskID string) (*a2a.Pause, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, "paused:"+taskID)
+	s.agents = append(s.agents, agent.String())
 	return s.paused, s.pausedErr
 }
 
@@ -183,7 +206,8 @@ func newHarness(t *testing.T, secure bool) harness {
 	t.Helper()
 	cfg := &config.Config{CookieSecure: &secure, Sites: []config.Site{{Name: "site-1", URL: "https://r1.example"}, {Name: "site-2", URL: "https://r2.example"}, {Name: "site-3"}},
 		Login:    config.LoginConfig{MaxAttemptsPerUser: 3, MaxAttemptsPerIP: 20, AttemptWindow: 15 * time.Minute},
-		Clusters: config.ClustersConfig{CacheTTL: 2 * time.Minute}, Chat: config.ChatConfig{MaxMessageBytes: 8192, MaxDuration: 30 * time.Minute}}
+		Clusters: config.ClustersConfig{CacheTTL: 2 * time.Minute}, Chat: config.ChatConfig{MaxMessageBytes: 8192, MaxDuration: 30 * time.Minute},
+		Kagent: config.KagentConfig{AgentNamespace: testDefaultAgent.Namespace, AgentName: testDefaultAgent.Name}}
 	stub := &stubAuthn{result: okResult()}
 	clock := time.Now()
 	hs := &harness{}
@@ -801,6 +825,7 @@ func TestCluster_StaleCacheRelists(t *testing.T) {
 
 type chatCall struct {
 	row                        clusters.Row
+	agent                      config.AgentRef
 	principal, text, contextID string
 	resume                     *chat.Resume
 }
@@ -819,9 +844,9 @@ type stubChat struct {
 	hold     chan struct{}
 }
 
-func (s *stubChat) Send(ctx context.Context, _ []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out)) {
+func (s *stubChat) Send(ctx context.Context, _ []auth.SiteResult, row clusters.Row, agent config.AgentRef, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out)) {
 	s.mu.Lock()
-	s.calls = append(s.calls, chatCall{row, principal, text, contextID, resume})
+	s.calls = append(s.calls, chatCall{row, agent, principal, text, contextID, resume})
 	script := s.script
 	holdTask, hold := s.holdTask, s.hold
 	s.mu.Unlock()

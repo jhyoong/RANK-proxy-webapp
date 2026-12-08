@@ -16,13 +16,14 @@ import (
 	"github.com/jhyoong/RANK-proxy-webapp/internal/auth"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/chat"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/clusters"
+	"github.com/jhyoong/RANK-proxy-webapp/internal/config"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/history"
 )
 
 // Chat is what the web layer needs from chat.Service. Send emits done last
 // and returns once the reply is over.
 type Chat interface {
-	Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out))
+	Send(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, principal, text, contextID string, resume *chat.Resume, emit func(chat.Out))
 }
 
 const (
@@ -171,8 +172,17 @@ func capRunes(s string, n int) string {
 	return s
 }
 
-// chat streams one kagent reply as server-sent events. Every check answers
-// with a plain status code before Send is called.
+// chat streams one kagent reply as server-sent events, from the agent in
+// ?agent= (default: the configured one). Every check answers with a plain
+// status code before Send is called.
+//
+// A plain message isn't checked against the agent's conversations: the page
+// only continues a conversation it opened under this agent, and a new one
+// gets a fresh id. kagent's agents load a session by id alone, so a
+// hand-built request could make one agent continue another's conversation;
+// the user has the same access to both agents and their shared history, so
+// nothing is exposed. Decisions are checked: Paused reads the step through
+// the chosen agent's conversations.
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.current(r)
 	if !ok {
@@ -185,6 +195,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	agent, ok := s.agentParam(r)
+	if !ok {
+		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	limit := s.cfg.Chat.MaxMessageBytes
@@ -240,13 +255,13 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		// kagent approves any waiting item a decision leaves out, and hands a
 		// stale decision to the model as a new message: so lock the task,
 		// re-read what it waits on, and require an exact match.
-		key := row.Site + "/" + row.ID + "/" + req.TaskID
+		key := row.Site + "/" + row.ID + "/" + req.TaskID // task ids are unique per kagent, across agents
 		if !s.claimTask(key) {
 			http.Error(w, lockMsg, http.StatusConflict)
 			return
 		}
 		defer s.unclaimTask(key)
-		pause, err := s.hist.Paused(r.Context(), sess.Sites, row, req.ContextID, req.TaskID)
+		pause, err := s.hist.Paused(r.Context(), sess.Sites, row, agent, req.ContextID, req.TaskID)
 		switch {
 		case err == nil && pause != nil:
 		case errors.Is(err, history.ErrExpired):
@@ -274,7 +289,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		s.log.Info("hitl decision", "event", "hitl_decision", "site", row.Site, "cluster", row.ID,
+		s.log.Info("hitl decision", "event", "hitl_decision", "site", row.Site, "cluster", row.ID, "agent", agent.String(),
 			"principal", sess.Principal, "context_id", req.ContextID, "task_id", req.TaskID,
 			"items", auditItems(pause, dec.choices), "answered", len(dec.answers))
 		text = ""
@@ -293,7 +308,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	// briefly report the task as input-required. A second decision in that
 	// window passes the read-back and reaches kagent; the likely outcome is a
 	// stray user turn, since kagent filters confirmations already responded to.
-	s.ch.Send(r.Context(), sess.Sites, row, sess.Principal, text, req.ContextID, resume, func(o chat.Out) {
+	s.ch.Send(r.Context(), sess.Sites, row, agent, sess.Principal, text, req.ContextID, resume, func(o chat.Out) {
 		if e, ok := o.Data.(chat.Error); ok && o.Type == "error" && e.Code == "expired" {
 			expired = true
 		}
@@ -310,8 +325,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// transcript returns one past conversation as JSON. The cluster page has
-// already run the kagent check, so this doesn't.
+// transcript returns one past conversation of the agent in ?agent= as JSON.
+// The cluster page has already run the kagent check, so this doesn't.
 func (s *server) transcript(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.current(r)
 	if !ok {
@@ -320,11 +335,12 @@ func (s *server) transcript(w http.ResponseWriter, r *http.Request) {
 	}
 	row, found := s.listing(r, sess).Find(r.PathValue("site"), r.PathValue("id"))
 	cid := r.PathValue("cid")
-	if !found || !a2a.ValidUUID(cid) {
+	agent, agentOK := s.agentParam(r)
+	if !found || !a2a.ValidUUID(cid) || !agentOK {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
-	tr, err := s.hist.Transcript(r.Context(), sess.Sites, row, cid)
+	tr, err := s.hist.Transcript(r.Context(), sess.Sites, row, agent, cid)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, tr)

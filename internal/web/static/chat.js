@@ -7,6 +7,9 @@
   if (!panel) return;
   var ds = panel.dataset;
   var chatUrl = ds.chatUrl, csrf = ds.csrf, contextId = ds.contextId;
+  // agentQuery selects the agent the page is open on ("" for the default,
+  // else "agent=ns/name"); every URL the panel builds carries it.
+  var agentQuery = ds.agentQuery || '';
   var transcriptUrl = ds.transcriptUrl || '', supportEmail = ds.supportEmail || '';
   var clusterName = ds.clusterName || 'this cluster';
   var log = document.getElementById('log'), msg = document.getElementById('msg');
@@ -70,9 +73,52 @@
       empty.remove();
       empty = null;
     }
-    log.appendChild(node);
+    // The waiting indicator stays last while a reply runs.
+    if (thinking && thinking.parentNode === log) log.insertBefore(node, thinking);
+    else log.appendChild(node);
     log.scrollTop = log.scrollHeight;
     return node;
+  }
+
+  // ---------- Waiting indicator ----------
+
+  // While a reply runs, the log ends with a spinner row: "Waiting for
+  // kagent..." until kagent's first event, then "kagent is working...".
+  // Tool calls can be silent for minutes, so it shows the time waited.
+  var thinking = null, thinkLabel = null, thinkTime = null, thinkTimer = 0, thinkStart = 0;
+
+  function showThinking() {
+    if (!thinking) {
+      thinking = el('div', 'thinking');
+      var spin = el('span', 'spinner');
+      spin.setAttribute('aria-hidden', 'true');
+      thinkLabel = el('span', 'thinking-label');
+      thinkTime = el('span', 'thinking-time');
+      thinkTime.setAttribute('aria-hidden', 'true'); // not read out every second
+      thinking.appendChild(spin);
+      thinking.appendChild(thinkLabel);
+      thinking.appendChild(thinkTime);
+    }
+    thinkLabel.textContent = 'Waiting for kagent\u2026';
+    thinkTime.textContent = '';
+    thinkStart = Date.now();
+    clearInterval(thinkTimer);
+    thinkTimer = setInterval(tickThinking, 1000);
+    append(thinking);
+  }
+
+  function tickThinking() {
+    var s = Math.floor((Date.now() - thinkStart) / 1000);
+    thinkTime.textContent = s < 5 ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  }
+
+  function workingThinking() {
+    if (thinking) thinkLabel.textContent = 'kagent is working\u2026';
+  }
+
+  function hideThinking() {
+    clearInterval(thinkTimer);
+    if (thinking) thinking.remove();
   }
 
   function addUser(text) { return append(el('div', 'msg-user', text)); }
@@ -671,6 +717,7 @@
   function onEvent(type, d) {
     if (!started && UPSTREAM[type] === 1) {
       started = true;
+      workingThinking();
       if (!transcriptUrl) adopt(pending);
     }
     switch (type) {
@@ -765,8 +812,17 @@
     }[code] || 'Something went wrong sending your message. Try again, or contact your platform team.');
   }
 
+  function withAgent(url) {
+    return agentQuery ? url + '?' + agentQuery : url;
+  }
+
   function conversationUrl() {
-    return chatUrl.replace(/\/chat$/, '/conversations/' + contextId);
+    return withAgent(chatUrl.replace(/\/chat$/, '/conversations/' + contextId));
+  }
+
+  // pageQuery is the cluster page's query for conversation c.
+  function pageQuery(c) {
+    return '?' + (agentQuery ? agentQuery + '&' : '') + 'c=' + c;
   }
 
   // adopt makes a new conversation resumable: the URL gains ?c= and the
@@ -774,12 +830,12 @@
   // kagent has the conversation: on the reply's first event, or when its
   // transcript first loads.
   function adopt(text) {
-    history.replaceState(null, '', '?c=' + contextId);
+    history.replaceState(null, '', pageQuery(contextId));
     syncFeedbackLinks();
     transcriptUrl = conversationUrl();
     if (!convs) return;
     var chars = Array.from(text);
-    var a = link('?c=' + contextId, '');
+    var a = link(pageQuery(contextId), '');
     a.setAttribute('aria-current', 'page');
     a.appendChild(el('span', 'title', chars.length > 20 ? chars.slice(0, 20).join('') + '...' : text));
     a.appendChild(el('span', 'when', 'now'));
@@ -861,8 +917,9 @@
     var reload = false;  // the conversation changed under a decision
     var streamed = false; // the portal accepted the request (200)
     composer('streaming');
+    showThinking();
     try {
-      var resp = await fetch(chatUrl, {
+      var resp = await fetch(withAgent(chatUrl), {
         method: 'POST', credentials: 'same-origin', signal: signal,
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify(body)
@@ -908,6 +965,7 @@
       if (body.decisions && streamed && !signal.aborted) reload = true;
     } finally {
       ctrl = null;
+      hideThinking();
       settleSteps();
       if (locked) {
         // session expired: stay disabled
@@ -1156,7 +1214,7 @@
       polling = false;
       clearLog();
       var n = addNotice('Conversation not found. ');
-      n.appendChild(link(location.pathname, 'Start a new conversation'));
+      n.appendChild(link(withAgent(location.pathname), 'Start a new conversation'));
       return lock();
     }
     if (!tr) return pollFailed();

@@ -95,7 +95,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, ready chan<- stri
 	useTLS := cfg.TLS.CertFile != ""
 	log.Info("portal listening", "version", version, "listen", ln.Addr().String(), "tls", useTLS,
 		"idle_timeout", cfg.Session.IdleTimeout.String(), "absolute_timeout", cfg.Session.AbsoluteTimeout.String(),
-		"cookie_secure", cfg.SecureCookies(), "kagent.agent_name", cfg.Kagent.AgentName, slog.Group("sites", siteAttrs...))
+		"cookie_secure", cfg.SecureCookies(), "kagent.agent_name", cfg.Kagent.AgentName, "kagent.fallback_agents", len(cfg.Kagent.Agents), slog.Group("sites", siteAttrs...))
 	if len(cfg.Login.TrustedProxies) == 0 && cfg.SecureCookies() {
 		// Secure cookies imply HTTPS, usually terminated by an ingress.
 		log.Warn("login.trusted_proxies is empty: behind an ingress the per-IP login limit sees the ingress address for every user, so all users share one bucket",

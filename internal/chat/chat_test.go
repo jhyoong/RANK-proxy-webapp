@@ -92,7 +92,7 @@ func (r *recorder) all() []chat.Out {
 func (e env) send(t *testing.T, ctx context.Context, text, contextID string) []chat.Out {
 	t.Helper()
 	var r recorder
-	e.svc.Send(ctx, e.sites, e.row, principal, text, contextID, nil, r.emit)
+	e.svc.Send(ctx, e.sites, e.row, kagentCfg.Default(), principal, text, contextID, nil, r.emit)
 	return r.all()
 }
 
@@ -456,7 +456,7 @@ func TestSend_DecideBatch(t *testing.T) {
 	ctxID := a2a.NewUUID()
 	p := pauseFirst(t, e, ranchertest.ApprovalTrigger, ctxID)
 	var r recorder
-	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
+	e.svc.Send(context.Background(), e.sites, e.row, kagentCfg.Default(), principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
 		Choices: map[string]a2a.Choice{"call_del": {Reason: "not prod"}, "call_scale": {Approve: true}}}, r.emit)
 	outs := r.all()
 	if d := checkDone(t, outs); d.State != "completed" || d.TaskID != p.TaskID || len(errorsOf(outs)) != 0 {
@@ -480,7 +480,7 @@ func TestSend_DecideAnswers(t *testing.T) {
 	p := pauseFirst(t, e, ranchertest.AskTrigger, ctxID)
 	key := p.Keys()[0]
 	var r recorder
-	e.svc.Send(context.Background(), e.sites, e.row, principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
+	e.svc.Send(context.Background(), e.sites, e.row, kagentCfg.Default(), principal, "", ctxID, &chat.Resume{TaskID: p.TaskID, Pause: &p.Pause,
 		Choices: map[string]a2a.Choice{key: {Approve: true}}, Answers: [][]string{{"pods", "services"}}}, r.emit)
 	outs := r.all()
 	if errs := errorsOf(outs); len(errs) != 0 {
@@ -624,7 +624,7 @@ func TestSend_CancelStopsUpstream(t *testing.T) {
 		cancel() // after the first event
 	}
 	start := time.Now()
-	e.svc.Send(ctx, e.sites, e.row, principal, "hi", a2a.NewUUID(), nil, emit)
+	e.svc.Send(ctx, e.sites, e.row, kagentCfg.Default(), principal, "hi", a2a.NewUUID(), nil, emit)
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("took %v", d)
 	}
@@ -828,5 +828,21 @@ func TestHumanDuration(t *testing.T) {
 		if got := chat.HumanDuration(d); got != want {
 			t.Errorf("%v: got %q want %q", d, got, want)
 		}
+	}
+}
+
+func TestSend_ChosenAgent(t *testing.T) {
+	e := setup(t, ranchertest.FakeCluster{}, baseCfg())
+	var r recorder
+	team := config.AgentRef{Namespace: "team-a", Name: "db-agent"}
+	e.svc.Send(context.Background(), e.sites, e.row, team, principal, "hi", a2a.NewUUID(), nil, r.emit)
+	if d := checkDone(t, r.all()); d.State != "completed" {
+		t.Fatalf("done = %+v", d)
+	}
+	if u := e.f.LastChatURL(); u == nil || !strings.HasSuffix(u.Path, "/proxy/api/a2a/team-a/db-agent/") {
+		t.Fatalf("url = %v", u)
+	}
+	if !strings.Contains(e.logs.String(), `"agent":"team-a/db-agent"`) {
+		t.Fatalf("log: %s", e.logs)
 	}
 }
