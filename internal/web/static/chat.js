@@ -73,9 +73,52 @@
       empty.remove();
       empty = null;
     }
-    log.appendChild(node);
+    // The waiting indicator stays last while a reply runs.
+    if (thinking && thinking.parentNode === log) log.insertBefore(node, thinking);
+    else log.appendChild(node);
     log.scrollTop = log.scrollHeight;
     return node;
+  }
+
+  // ---------- Waiting indicator ----------
+
+  // While a reply runs, the log ends with a spinner row: "Waiting for
+  // kagent..." until kagent's first event, then "kagent is working...".
+  // Tool calls can be silent for minutes, so it shows the time waited.
+  var thinking = null, thinkLabel = null, thinkTime = null, thinkTimer = 0, thinkStart = 0;
+
+  function showThinking() {
+    if (!thinking) {
+      thinking = el('div', 'thinking');
+      var spin = el('span', 'spinner');
+      spin.setAttribute('aria-hidden', 'true');
+      thinkLabel = el('span', 'thinking-label');
+      thinkTime = el('span', 'thinking-time');
+      thinkTime.setAttribute('aria-hidden', 'true'); // not read out every second
+      thinking.appendChild(spin);
+      thinking.appendChild(thinkLabel);
+      thinking.appendChild(thinkTime);
+    }
+    thinkLabel.textContent = 'Waiting for kagent\u2026';
+    thinkTime.textContent = '';
+    thinkStart = Date.now();
+    clearInterval(thinkTimer);
+    thinkTimer = setInterval(tickThinking, 1000);
+    append(thinking);
+  }
+
+  function tickThinking() {
+    var s = Math.floor((Date.now() - thinkStart) / 1000);
+    thinkTime.textContent = s < 5 ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  }
+
+  function workingThinking() {
+    if (thinking) thinkLabel.textContent = 'kagent is working\u2026';
+  }
+
+  function hideThinking() {
+    clearInterval(thinkTimer);
+    if (thinking) thinking.remove();
   }
 
   function addUser(text) { return append(el('div', 'msg-user', text)); }
@@ -674,6 +717,7 @@
   function onEvent(type, d) {
     if (!started && UPSTREAM[type] === 1) {
       started = true;
+      workingThinking();
       if (!transcriptUrl) adopt(pending);
     }
     switch (type) {
@@ -873,6 +917,7 @@
     var reload = false;  // the conversation changed under a decision
     var streamed = false; // the portal accepted the request (200)
     composer('streaming');
+    showThinking();
     try {
       var resp = await fetch(withAgent(chatUrl), {
         method: 'POST', credentials: 'same-origin', signal: signal,
@@ -920,6 +965,7 @@
       if (body.decisions && streamed && !signal.aborted) reload = true;
     } finally {
       ctrl = null;
+      hideThinking();
       settleSteps();
       if (locked) {
         // session expired: stay disabled

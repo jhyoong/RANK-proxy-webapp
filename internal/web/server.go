@@ -592,6 +592,9 @@ func (s *server) cluster(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, history.ErrForbidden):
 		d.HistoryError = "unavailable"
+	case errors.Is(err, history.ErrNotListed):
+		// Shown as an empty list. kagent also answers 404 when its database
+		// is down, so this list can't rule out ?c= below.
 	case err != nil:
 		s.log.Warn("conversation list failed", "event", "history_failed", "site", row.Site, "cluster", row.ID, "err", err)
 		d.HistoryError = "failed"

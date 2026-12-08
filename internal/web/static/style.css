@@ -40,7 +40,8 @@
  *                     or span.agent-single when only one agent), Open in Rancher
  *   #log              the conversation column: .start (new conversation: h2, p, .starters > button.starter),
  *                     .msg-user (teal-tint bubble), .msg-agent.md (unboxed prose), details.steps (tool calls),
- *                     section.ask (questions), section.ask.approval (tool approvals), .notice
+ *                     section.ask (questions), section.ask.approval (tool approvals), .notice,
+ *                     .thinking (last while a reply runs: .spinner, .thinking-label, .thinking-time)
  *   details.steps     summary (.steps-dot, .steps-label, .chev) + ol.steps-list > li.step(.running|.failed)
  *                     > .step-body (.step-name, .step-sum, details.tech > .tool-label + pre)
  *   .approval         .approval-head (icon, .ask-title, .approval-sub), .approval-item (.approval-name,
@@ -573,6 +574,34 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
   border-radius: 18px 18px 4px 18px;
 }
 .msg-agent { font-size: 1.03rem; line-height: 1.65; }
+
+/* Waiting for the agent: last in the log while a reply runs. */
+.thinking { display: flex; align-items: center; gap: 10px; font-size: .95rem; color: var(--pewter); }
+.thinking-time { font-variant-numeric: tabular-nums; }
+.spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--lagoon-tint);
+  border-top-color: var(--lagoon);
+  border-radius: 50%;
+}
+.btn-stop::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--rule);
+  border-top-color: var(--lagoon);
+  border-radius: 50%;
+}
+/* The spinner is the only sign a silent reply is still running, so it turns
+   even with reduced motion, just slower. transform, not rotate, for older
+   browsers. */
+.spinner, .btn-stop::before { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .btn-stop::before { animation-duration: 2s; }
+}
 
 /* Tool calls: one "kagent took N steps" group per run of calls. */
 .steps { align-self: stretch; font-size: .95rem; border: 1px solid var(--rule); border-radius: var(--r); }

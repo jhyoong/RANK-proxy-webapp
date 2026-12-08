@@ -24,6 +24,12 @@ var (
 	ErrExpired   = errors.New("history: expired")
 	ErrForbidden = errors.New("history: forbidden")
 
+	// ErrNotListed means kagent answered the session list with 404. It does
+	// for an agent its database doesn't have, and also when its database is
+	// unreachable, so the empty list says nothing about which conversations
+	// exist. List returns it with an empty, non-nil list.
+	ErrNotListed = errors.New("history: kagent did not list the agent's sessions")
+
 	// ErrNotPaused means the task isn't the conversation's last, or isn't
 	// waiting for a decision.
 	ErrNotPaused = errors.New("history: task is not waiting for a decision")
@@ -114,7 +120,7 @@ func (s *Service) get(ctx context.Context, c *rancher.Client, bearer, path strin
 
 // List returns up to 50 conversations of agent, newest first.
 // Sessions whose id isn't a UUID are skipped: the portal can't open them.
-// An agent kagent doesn't know (404) has no conversations. Each call logs one
+// On kagent's 404 it returns an empty list and ErrNotListed. Each call logs one
 // event=history_list line (counts and outcome, no titles), so an empty
 // sidebar can be explained.
 func (s *Service) List(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]Conversation, error) {
@@ -129,6 +135,9 @@ func (s *Service) List(ctx context.Context, sites []auth.SiteResult, row cluster
 	}
 	if st.body != "" {
 		args = append(args, "kagent_body", st.body)
+	}
+	if st.result == "not-found" {
+		err = ErrNotListed
 	}
 	if err != nil && st.result == "error" {
 		args = append(args, "err", err.Error())

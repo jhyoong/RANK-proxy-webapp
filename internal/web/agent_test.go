@@ -130,6 +130,25 @@ func TestCluster_ConversationOfOtherAgent(t *testing.T) {
 	}
 }
 
+// kagent answers the session list with 404 when its database is down: the
+// open conversation stays open (no redirect to a new one) and no history
+// error is shown, as for an agent kagent has no sessions for.
+func TestCluster_ConversationKeptWhenNotListed(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady}
+	hs.hist.convs = []history.Conversation{}
+	hs.hist.listErr = history.ErrNotListed
+	c := hs.login(t)
+	rr := hs.do("GET", clusterPage+"?agent=team-a/db-agent&c="+convB, nil, c)
+	body := rr.Body.String()
+	if rr.Code != 200 || !strings.Contains(body, `data-context-id="`+convB+`"`) {
+		t.Fatalf("status %d location %q", rr.Code, rr.Header().Get("Location"))
+	}
+	if strings.Contains(body, "Couldn't load conversation history") || strings.Contains(body, "isn't available for your account") {
+		t.Fatal("history error shown for kagent's 404")
+	}
+}
+
 func TestCluster_AgentNotFound(t *testing.T) {
 	hs := newHarness(t, true)
 	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeAgentNotFound, Message: "This agent isn't available on this cluster"}

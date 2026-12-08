@@ -94,7 +94,9 @@ func TestList_TitlesAndCap(t *testing.T) {
 func TestList_AgentMissing(t *testing.T) {
 	e := setup(t, ranchertest.FakeCluster{SessionStatus: 404})
 	got, err := e.svc.List(context.Background(), e.sites, e.row, kagentCfg.Default())
-	if err != nil || len(got) != 0 {
+	// kagent also answers 404 when its database is down, so the caller is
+	// told the list wasn't read, alongside an empty list to show.
+	if !errors.Is(err, history.ErrNotListed) || got == nil || len(got) != 0 {
 		t.Fatalf("%v %v", got, err)
 	}
 	// The empty sidebar is explained in the log.
