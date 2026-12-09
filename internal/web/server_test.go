@@ -308,7 +308,7 @@ func TestLogin_BadResponse(t *testing.T) {
 func TestIndex_UnknownErrorCodeIgnored(t *testing.T) {
 	hs := newHarness(t, true)
 	body := hs.do("GET", "/?e=%3Cscript%3E", nil, nil).Body.String()
-	if strings.Contains(body, "script") || strings.Contains(body, `class="error"`) {
+	if strings.Contains(body, "&lt;script") || strings.Contains(body, "<script>") || strings.Contains(body, `class="error"`) {
 		t.Fatal("unknown error code rendered")
 	}
 }
@@ -2466,5 +2466,26 @@ func TestHome_GroupedBySite(t *testing.T) {
 	body := hs.do("GET", "/home", nil, hs.login(t)).Body.String()
 	if n := strings.Count(body, `<section class="site"`); n < 2 {
 		t.Fatalf("site sections %d, want one per site", n)
+	}
+}
+
+// The login page carries five rotating examples: the first visible, the rest
+// hidden until login.js (served as JavaScript under the CSP) switches them.
+func TestLogin_RotatingExamples(t *testing.T) {
+	hs := newHarness(t, true)
+	body := hs.do("GET", "/", nil, nil).Body.String()
+	if n := strings.Count(body, `class="example-slide"`); n != 5 {
+		t.Fatalf("got %d example slides, want 5", n)
+	}
+	if n := strings.Count(body, `class="example-slide" aria-hidden="true"`); n != 4 {
+		t.Fatalf("got %d hidden slides, want 4", n)
+	}
+	for _, want := range []string{`data-interval-ms="8000"`, `<script src="/static/login.js" defer></script>`, "Why does my app keep restarting?"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("login missing %q", want)
+		}
+	}
+	if rr := hs.do("GET", "/static/login.js", nil, nil); rr.Code != 200 || !strings.HasPrefix(rr.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("login.js %d %q", rr.Code, rr.Header().Get("Content-Type"))
 	}
 }

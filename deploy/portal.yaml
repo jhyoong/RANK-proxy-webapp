@@ -78,6 +78,10 @@ data:
       # feedback" links open this URL in a new tab, /feedback redirects to it,
       # the chat strip is hidden and nothing is logged.
       feedback_url: ""
+      # Your logo (PNG, max 512 KiB). To use it, create the ConfigMap
+      #   kubectl -n kagent-portal create configmap portal-branding --from-file=logo.png
+      # uncomment the "branding" mount and volume below, and set:
+      # logo_file: /etc/portal-branding/logo.png
     sites:
       - name: <site-1-name>
         url: https://<rancher-site-1-host>
@@ -151,6 +155,7 @@ spec:
             limits: {memory: 256Mi}
           volumeMounts:
             - {name: config, mountPath: /etc/portal, readOnly: true}
+            # - {name: branding, mountPath: /etc/portal-branding, readOnly: true}
       volumes:
         - name: config
           configMap:
@@ -160,6 +165,9 @@ spec:
               - {key: site-1.pem, path: ca/site-1.pem}
               - {key: site-2.pem, path: ca/site-2.pem}
               - {key: site-3.pem, path: ca/site-3.pem}
+        # - name: branding
+        #   configMap:
+        #     name: portal-branding
 ---
 apiVersion: v1
 kind: Service

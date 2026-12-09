@@ -113,3 +113,10 @@ ui:
   # feedback" links open this URL in a new tab, /feedback redirects to it,
   # the chat strip is hidden and nothing is logged.
   feedback_url: ""
+  # Your organisation's logo: a PNG file on the portal's disk (at most 512 KiB),
+  # shown in place of the built-in mark in the top bar and on the login page.
+  # Read once at startup; the portal won't start if the file is missing or
+  # not a PNG. Mount it next to this file, e.g. from a ConfigMap with
+  # binaryData (see deploy/portal.yaml). Shown 32px tall, so a PNG about
+  # 64px tall stays sharp on high-density screens. Empty: the built-in mark.
+  logo_file: ""

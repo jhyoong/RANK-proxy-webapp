@@ -1,13 +1,16 @@
 // Package web serves the portal UI: login form, cluster list, per-cluster
 // kagent check with a chat panel and conversation history, and logout. The
-// scripts are /static/markdown.js and /static/chat.js, which streams one
+// scripts are /static/login.js (rotates the login examples),
+// /static/markdown.js and /static/chat.js, which streams one
 // kagent reply at a time.
 package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -78,6 +81,7 @@ type server struct {
 	ipLim   *ratelimit.Limiter
 	fbLim   *ratelimit.Limiter
 	trusted []netip.Prefix
+	logoURL string // "" when ui.logo_file is not set
 
 	mu       sync.Mutex
 	active   map[string]bool // session IDs with a running chat reply
@@ -142,6 +146,19 @@ func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *s
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		files.ServeHTTP(w, r)
 	}))
+	// The tab icon: browsers ask for /favicon.ico whatever the page says.
+	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.svg", http.StatusMovedPermanently))
+	if logo := cfg.UI.Logo; len(logo) > 0 {
+		// ui.logo_file, read at startup. The page links it with ?v=<hash>, so a
+		// new logo after a restart is a new URL and the old one can be cached.
+		sum := sha256.Sum256(logo)
+		s.logoURL = "/brand/logo.png?v=" + hex.EncodeToString(sum[:6])
+		mux.HandleFunc("GET /brand/logo.png", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			_, _ = w.Write(logo)
+		})
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(version + "\n")) })
 	// Defence in depth on top of the per-form CSRF tokens: reject unsafe
@@ -254,6 +271,8 @@ type pageData struct {
 	// from (so the links never nest the feedback page's own URL).
 	Path         string
 	FeedbackFrom string
+	// LogoURL is the ui.logo_file image, or "" for the built-in mark.
+	LogoURL string
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, code int, page string, d pageData) {
@@ -264,6 +283,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, code int, page s
 	}
 	d.Version = s.version
 	d.UI = s.cfg.UI
+	d.LogoURL = s.logoURL
 	d.Help = helpParagraphs(s.cfg.UI.LoginHelp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)

@@ -9,16 +9,18 @@ may define "crumbs" as <li> items after the brand. */}}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kagent portal</title>
 <link rel="preload" href="/static/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 </head>{{end}}
 
-{{/* The product mark: a speech bubble on a teal tile. */}}
-{{define "mark"}}<span class="mark-glyph"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3A2.5 2.5 0 0 1 4 10.5z"/><path d="M7.5 8h.01M10 8h.01M12.5 8h.01"/></svg></span>{{end}}
+{{/* The product mark: the ui.logo_file image when set (alt is empty: the
+product name follows it), else a speech bubble on a teal tile. */}}
+{{define "mark"}}{{if .LogoURL}}<img class="brand-logo" src="{{.LogoURL}}" alt="">{{else}}<span class="mark-glyph"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3A2.5 2.5 0 0 1 4 10.5z"/><path d="M7.5 8h.01M10 8h.01M12.5 8h.01"/></svg></span>{{end}}{{end}}
 
 {{define "shell"}}{{template "head" .}}
 <body class="app">
 <header class="topbar">
-  <a class="brand" href="/home">{{template "mark"}}<span class="brand-name">kagent portal</span></a>
+  <a class="brand" href="/home">{{template "mark" .}}<span class="brand-name">kagent portal</span></a>
   <nav aria-label="Breadcrumb"><ol class="crumbs">{{block "crumbs" .}}{{end}}</ol></nav>
   {{with .Session}}
   <details class="user-menu">

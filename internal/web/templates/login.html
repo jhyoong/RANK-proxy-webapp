@@ -3,13 +3,35 @@
 {{with .UI.Banner}}<div class="banner banner-{{$.UI.BannerLevel}}" role="status">{{.}}</div>{{end}}
 <div class="login">
   <section class="login-intro">
-    <p class="brand">{{template "mark"}}<span class="brand-name">kagent portal</span></p>
+    <p class="brand">{{template "mark" .}}<span class="brand-name">kagent portal</span></p>
     <h1>Ask about your clusters in plain language</h1>
     <p class="lede">kagent is an AI assistant for Rancher-managed clusters. It looks things up for you and explains what it finds, and it asks before it changes anything.</p>
-    <figure class="example">
+    {{/* login.js shows one example at a time, switching every
+    data-interval-ms; without it only the first is visible. */}}
+    <figure class="example" data-interval-ms="8000">
       <figcaption>For example</figcaption>
-      <p class="example-q">Why does my app keep restarting?</p>
-      <p class="example-a">It ran out of memory 4 times in the last hour. Its limit is 256 MiB and it peaks around 300 MiB. Raising the limit to 512 MiB should stop the restarts.</p>
+      <div class="example-slides">
+        <div class="example-slide">
+          <p class="example-q">Why does my app keep restarting?</p>
+          <p class="example-a">It ran out of memory 4 times in the last hour. Its limit is 256 MiB and it peaks around 300 MiB. Raising the limit to 512 MiB should stop the restarts.</p>
+        </div>
+        <div class="example-slide" aria-hidden="true">
+          <p class="example-q">Is anything broken on this cluster right now?</p>
+          <p class="example-a">Two things need attention. The payments app hasn't started because its image can't be downloaded, and one node's disk is 92% full. Everything else is running normally.</p>
+        </div>
+        <div class="example-slide" aria-hidden="true">
+          <p class="example-q">Why can't I reach my website?</p>
+          <p class="example-a">The web service has no healthy pods behind it. Its health check calls port 8080, but the app listens on port 3000. Pointing the check at port 3000 should fix it.</p>
+        </div>
+        <div class="example-slide" aria-hidden="true">
+          <p class="example-q">Why is my new pod stuck in Pending?</p>
+          <p class="example-a">No node has enough free memory for it. It asks for 4 GiB, and the most any node has free is 2.5 GiB. Lowering the request or adding a node would let it start.</p>
+        </div>
+        <div class="example-slide" aria-hidden="true">
+          <p class="example-q">What changed in the shop namespace today?</p>
+          <p class="example-a">Two deployments were updated this morning: checkout moved to version 2.4.1 at 09:12, and cart was scaled from 2 to 4 replicas at 10:30. Nothing else changed.</p>
+        </div>
+      </div>
     </figure>
     {{with .Help}}<div class="login-help">{{range .}}<p>{{range .}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>{{end}}</div>{{end}}
   </section>
@@ -26,4 +48,5 @@
     <p class="login-foot">Need help? {{with .UI.SupportEmail}}<a href="mailto:{{.}}">{{.}}</a>{{else}}Contact your platform team.{{end}}</p>
   </form>
 </div>
+<script src="/static/login.js" defer></script>
 {{end}}
