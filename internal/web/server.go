@@ -1,6 +1,7 @@
 // Package web serves the portal UI: login form, cluster list, per-cluster
 // kagent check with a chat panel and conversation history, and logout. The
-// scripts are /static/markdown.js and /static/chat.js, which streams one
+// scripts are /static/login.js (rotates the login examples),
+// /static/markdown.js and /static/chat.js, which streams one
 // kagent reply at a time.
 package web
 
