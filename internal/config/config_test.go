@@ -1,12 +1,15 @@
 package config
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"image"
+	"image/png"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -341,5 +344,50 @@ func TestUI_FeedbackURL(t *testing.T) {
 	}
 	if c.UI.FeedbackURL != u {
 		t.Fatalf("feedback_url %q", c.UI.FeedbackURL)
+	}
+}
+
+// pngBytes is a valid 2x1 PNG.
+func pngBytes(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 1))); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestUI_LogoFile(t *testing.T) {
+	logo := filepath.Join(t.TempDir(), "logo.png")
+	want := pngBytes(t)
+	if err := os.WriteFile(logo, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(writeConfig(t, minimal+"ui:\n  logo_file: "+logo+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(c.UI.Logo, want) {
+		t.Fatalf("logo not loaded: %d bytes", len(c.UI.Logo))
+	}
+	c, err = Load(writeConfig(t, minimal))
+	if err != nil || c.UI.Logo != nil {
+		t.Fatalf("no logo_file: err %v, logo %d bytes", err, len(c.UI.Logo))
+	}
+}
+
+func TestUI_LogoFileInvalid(t *testing.T) {
+	dir := t.TempDir()
+	notPNG := filepath.Join(dir, "logo.svg")
+	_ = os.WriteFile(notPNG, []byte("<svg/>"), 0o600)
+	big := filepath.Join(dir, "big.png")
+	_ = os.WriteFile(big, append(pngBytes(t), make([]byte, MaxLogoBytes)...), 0o600)
+	for name, path := range map[string]string{"missing": filepath.Join(dir, "nope.png"), "not png": notPNG, "too big": big} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, minimal+"ui:\n  logo_file: "+path+"\n"))
+			if err == nil || !strings.Contains(err.Error(), "ui.logo_file") {
+				t.Fatalf("err %v", err)
+			}
+		})
 	}
 }

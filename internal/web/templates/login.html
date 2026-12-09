@@ -3,7 +3,7 @@
 {{with .UI.Banner}}<div class="banner banner-{{$.UI.BannerLevel}}" role="status">{{.}}</div>{{end}}
 <div class="login">
   <section class="login-intro">
-    <p class="brand">{{template "mark"}}<span class="brand-name">kagent portal</span></p>
+    <p class="brand">{{template "mark" .}}<span class="brand-name">kagent portal</span></p>
     <h1>Ask about your clusters in plain language</h1>
     <p class="lede">kagent is an AI assistant for Rancher-managed clusters. It looks things up for you and explains what it finds, and it asks before it changes anything.</p>
     {{/* login.js shows one example at a time, switching every

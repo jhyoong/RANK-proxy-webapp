@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"image/png"
+	"io"
 	"net/mail"
 	"net/netip"
 	"net/url"
@@ -177,7 +179,15 @@ type UIConfig struct {
 	// means DefaultUsernamePlaceholder; "" shows none. Read it through
 	// Placeholder.
 	UsernamePlaceholder *string `yaml:"username_placeholder"`
+	// LogoFile is a PNG on the portal's disk (e.g. a mounted ConfigMap or
+	// Secret) shown as the brand logo in the top bar and on the login page.
+	// It is read once at startup; Logo holds its bytes.
+	LogoFile string `yaml:"logo_file"`
+	Logo     []byte `yaml:"-"`
 }
+
+// MaxLogoBytes caps ui.logo_file.
+const MaxLogoBytes = 512 << 10
 
 // DefaultUsernamePlaceholder is the login placeholder when
 // ui.username_placeholder is not set.
@@ -355,6 +365,13 @@ func (c *Config) validate() error {
 	if p := c.UI.Placeholder(); utf8.RuneCountInString(p) > 100 || strings.ContainsAny(p, "\r\n") {
 		return errors.New("ui.username_placeholder must be a single line of at most 100 characters")
 	}
+	if f := c.UI.LogoFile; f != "" {
+		logo, err := readLogo(f)
+		if err != nil {
+			return fmt.Errorf("ui.logo_file: %w", err)
+		}
+		c.UI.Logo = logo
+	}
 	if f := c.UI.FeedbackURL; f != "" {
 		u, err := url.Parse(f)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(f, " \t\r\n") || len(f) > 2048 {
@@ -411,4 +428,24 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// readLogo reads a PNG of at most MaxLogoBytes.
+func readLogo(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxLogoBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxLogoBytes {
+		return nil, fmt.Errorf("%s is larger than %d KiB", path, MaxLogoBytes>>10)
+	}
+	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+		return nil, fmt.Errorf("%s is not a PNG image", path)
+	}
+	return b, nil
 }

@@ -8,7 +8,7 @@
  * --rule is only for borders.
  *
  * Shells (layout.html)
- *   body.app          inner pages: .topbar (.brand > .mark-glyph + .brand-name, ol.crumbs > li,
+ *   body.app          inner pages: .topbar (.brand > .mark-glyph (or img.brand-logo from ui.logo_file) + .brand-name, ol.crumbs > li,
  *                     details.user-menu > summary(.avatar, .user-name) + .user-menu-panel), main, .site-footer
  *   body.bare         login and signed-out pages: main.bare-main, no top bar
  *   .centered         centres one child in the viewport (signed-out card)
@@ -213,6 +213,7 @@ label { font-size: .95rem; font-weight: 600; }
 .brand { display: flex; align-items: center; gap: 10px; margin: 0; font-weight: 700; font-size: 1.05rem; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .brand:hover { color: var(--ink); }
 .mark-glyph { display: grid; place-items: center; width: 30px; height: 30px; flex: none; color: #fff; background: var(--lagoon); border-radius: 9px; }
+.brand-logo { display: block; height: 32px; width: auto; max-width: 180px; flex: none; object-fit: contain; }
 .mark-glyph .icon { width: 18px; height: 18px; vertical-align: 0; }
 
 /* ---------- Bare shell: login and signed-out ---------- */
