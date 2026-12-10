@@ -84,6 +84,7 @@ type Fake struct {
 	sessionsURL     *url.URL
 	sessionsHeaders http.Header
 	tasksCalls      int
+	listSessCalls   int
 }
 
 // Condition is a Rancher status condition. It is defined here, not imported
@@ -127,6 +128,7 @@ type FakeSession struct {
 	ID, Name, AgentID string
 	Updated           time.Time
 	TasksJSON         string
+	TasksStatus       int // if non-zero, this session's tasks call returns this code
 }
 
 // Handler returns the fake's HTTP handler.

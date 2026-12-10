@@ -316,3 +316,55 @@ func TestOtherAgent(t *testing.T) {
 		t.Fatalf("transcript of team chat: %v", err)
 	}
 }
+
+func statusEnv(t *testing.T, ss ...ranchertest.FakeSession) env {
+	t.Helper()
+	return setup(t, ranchertest.FakeCluster{Sessions: ss})
+}
+
+func TestStatus_ListsOnce(t *testing.T) {
+	e := statusEnv(t,
+		ranchertest.FakeSession{ID: uid(1), AgentID: agentID, TasksJSON: oneTask},
+		ranchertest.FakeSession{ID: uid(2), AgentID: agentID, TasksJSON: `[{"id":"t","status":{"state":"failed","timestamp":"2026-11-20T11:34:22Z"}}]`})
+	got, err := e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), []string{uid(1), uid(2), uid(9)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{uid(1): history.StateCompleted, uid(2): history.StateFailed, uid(9): history.StateUnknown}
+	if len(got) != 3 || got[uid(1)] != want[uid(1)] || got[uid(2)] != want[uid(2)] || got[uid(9)] != want[uid(9)] {
+		t.Fatalf("got %v", got)
+	}
+	if n := e.f.TasksCalls(); n != 2 {
+		t.Fatalf("tasks calls %d", n)
+	}
+	if n := e.f.SessionListCalls(); n != 1 {
+		t.Fatalf("list calls %d", n)
+	}
+	if !strings.Contains(e.logs.String(), "event=conversation_status") {
+		t.Fatalf("log %q", e.logs.String())
+	}
+}
+
+func TestStatus_Errors(t *testing.T) {
+	ids := []string{uid(1), uid(2)}
+	sess := func(code int) []ranchertest.FakeSession {
+		return []ranchertest.FakeSession{
+			{ID: uid(1), AgentID: agentID, TasksJSON: oneTask},
+			{ID: uid(2), AgentID: agentID, TasksJSON: oneTask, TasksStatus: code}}
+	}
+	for code, want := range map[int]error{401: history.ErrExpired, 403: history.ErrForbidden} {
+		e := setup(t, ranchertest.FakeCluster{SessionStatus: code, Sessions: sess(0)})
+		if _, err := e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), ids); !errors.Is(err, want) {
+			t.Fatalf("list %d: %v", code, err)
+		}
+	}
+	e := statusEnv(t, sess(500)...)
+	got, err := e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), ids)
+	if err != nil || got[uid(1)] != history.StateCompleted || got[uid(2)] != history.StateUnknown {
+		t.Fatalf("500: %v %v", got, err)
+	}
+	e = statusEnv(t, sess(401)...)
+	if _, err := e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), ids); !errors.Is(err, history.ErrExpired) {
+		t.Fatalf("tasks 401: %v", err)
+	}
+}

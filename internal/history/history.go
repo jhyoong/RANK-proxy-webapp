@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/jhyoong/RANK-proxy-webapp/internal/a2a"
@@ -230,11 +231,30 @@ func capRunes(s string, n int) string {
 	return s
 }
 
+// listed returns the conversations List returns for agent.
+func (s *Service) listed(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]Conversation, error) {
+	list, _, err := s.list(ctx, sites, row, agent)
+	return list, err
+}
+
+// tasks returns the tasks JSON of session id, without checking the list.
+func (s *Service) tasks(ctx context.Context, sites []auth.SiteResult, row clusters.Row, id string) ([]byte, error) {
+	c, bearer, err := s.client(sites, row)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.get(ctx, c, bearer, s.base(row)+url.PathEscape(id)+"/tasks", maxTasksBody)
+	if err != nil {
+		return nil, mapErr(err, true)
+	}
+	return data, nil
+}
+
 // fetchTasks returns the tasks JSON of conversation id, which must be one
 // List returns for agent: a conversation is only read through the agent it
 // belongs to. It does not check who owns the conversation (spec 6.3 step 3).
 func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) ([]byte, error) {
-	list, _, err := s.list(ctx, sites, row, agent)
+	list, err := s.listed(ctx, sites, row, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -245,15 +265,78 @@ func (s *Service) fetchTasks(ctx context.Context, sites []auth.SiteResult, row c
 	if !found || id == "" {
 		return nil, ErrNotFound
 	}
-	c, bearer, err := s.client(sites, row)
+	return s.tasks(ctx, sites, row, id)
+}
+
+// statusParallel caps the tasks fetches Status runs at once.
+const statusParallel = 4
+
+// Status classifies each of ids, which are conversations of agent. It lists
+// the agent's sessions once; an ID not in the list, or whose tasks can't be
+// read, is StateUnknown. The error is non-nil only for ErrExpired,
+// ErrForbidden or a failed list.
+func (s *Service) Status(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error) {
+	list, err := s.listed(ctx, sites, row, agent)
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.get(ctx, c, bearer, s.base(row)+url.PathEscape(id)+"/tasks", maxTasksBody)
-	if err != nil {
-		return nil, mapErr(err, true)
+	known := make(map[string]bool, len(list))
+	for _, cv := range list {
+		known[cv.ID] = true
 	}
-	return data, nil
+	out := make(map[string]string, len(ids))
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		expired  bool
+		errCount int
+		sem      = make(chan struct{}, statusParallel)
+	)
+	for _, id := range ids {
+		if !known[id] || id == "" {
+			mu.Lock()
+			out[id] = StateUnknown
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			data, err := s.tasks(ctx, sites, row, id)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, ErrExpired):
+				expired = true
+				out[id] = StateUnknown
+			case err != nil:
+				errCount++
+				out[id] = StateUnknown
+			default:
+				out[id] = Classify(data, s.now(), s.maxDuration)
+			}
+		}()
+	}
+	wg.Wait()
+	if expired {
+		return nil, ErrExpired
+	}
+	counts := map[string]int{}
+	for _, st := range out {
+		counts[st]++
+	}
+	args := []any{"event", "conversation_status", "site", row.Site, "cluster", row.ID, "agent", agent.String(),
+		"ids", len(ids), StateWorking, counts[StateWorking], StateInputRequired, counts[StateInputRequired],
+		StateCompleted, counts[StateCompleted], StateFailed, counts[StateFailed], StateUnknown, counts[StateUnknown],
+		"errors", errCount}
+	if errCount > 0 {
+		s.log.Warn("conversation status", args...)
+	} else {
+		s.log.Info("conversation status", args...)
+	}
+	return out, nil
 }
 
 // Transcript returns conversation id, which must be one List returns for agent.

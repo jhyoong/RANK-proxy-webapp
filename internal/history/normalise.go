@@ -97,6 +97,39 @@ func isThought(meta map[string]json.RawMessage) bool {
 
 func unfinished(state string) bool { return state == "submitted" || state == "working" }
 
+// Conversation states Classify returns.
+const (
+	StateWorking       = "working"
+	StateInputRequired = "input-required"
+	StateCompleted     = "completed"
+	StateFailed        = "failed"
+	StateUnknown       = "unknown"
+)
+
+// Classify reports the state of a conversation from its last task, by the
+// same rules Normalise uses: an unfinished task is working only while recent,
+// else unknown. Undecodable or empty input is unknown.
+func Classify(tasksJSON []byte, now time.Time, maxDuration time.Duration) string {
+	var tasks []task
+	if err := json.Unmarshal(tasksJSON, &tasks); err != nil || len(tasks) == 0 {
+		return StateUnknown
+	}
+	t := tasks[len(tasks)-1]
+	switch st := t.Status.State; {
+	case unfinished(st):
+		if recent(t.Status.Timestamp, now, maxDuration) {
+			return StateWorking
+		}
+	case st == "input-required":
+		return StateInputRequired
+	case st == "completed":
+		return StateCompleted
+	case st == "failed", st == "rejected", st == "canceled":
+		return StateFailed
+	}
+	return StateUnknown
+}
+
 // Normalise turns kagent's tasks array (the unwrapped data of
 // api/sessions/{id}/tasks) into a transcript, one turn per task.
 func Normalise(tasksJSON []byte, now time.Time, maxDuration time.Duration) (Transcript, error) {
