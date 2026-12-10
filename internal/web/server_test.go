@@ -215,7 +215,7 @@ func newHarness(t *testing.T, secure bool) harness {
 	store := session.NewStore(30*time.Minute, 8*time.Hour, 0, time.Now)
 	ch := &stubChat{started: make(chan struct{}, 8), ctxDone: make(chan struct{}, 8), slowErr: make(chan error, 1)}
 	hist := &stubHistory{}
-	srv, h, err := build(cfg, stub, cl, ch, hist, store, "v-test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv, h, err := build(cfg, config.NewLiveUI(cfg.UI), stub, cl, ch, hist, store, "v-test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2019,8 +2019,8 @@ func TestDiagnostics_Gone(t *testing.T) {
 
 func TestLogin_ShowsUIConfig(t *testing.T) {
 	hs := newHarness(t, true)
-	hs.srv.cfg.UI = config.UIConfig{Banner: "Maintenance <b>Sat</b>", BannerLevel: "warning",
-		LoginHelp: "See https://wiki.example/x\n\nMail ops@example.com", SupportEmail: "platform@example.com"}
+	hs.srv.ui.Set(config.UIConfig{Banner: "Maintenance <b>Sat</b>", BannerLevel: "warning",
+		LoginHelp: "See https://wiki.example/x\n\nMail ops@example.com", SupportEmail: "platform@example.com"})
 	body := hs.do("GET", "/", nil, nil).Body.String()
 	for _, want := range []string{"banner-warning", "Maintenance &lt;b&gt;Sat&lt;/b&gt;", `href="https://wiki.example/x"`,
 		`href="mailto:ops@example.com"`, `href="mailto:platform@example.com"`, "Sign in", "AI assistant for Rancher-managed clusters"} {
@@ -2069,7 +2069,7 @@ func TestLogout_PartialRevoke(t *testing.T) {
 
 func TestPages_NoInlineStyleOrScript(t *testing.T) {
 	hs := newHarness(t, true)
-	hs.srv.cfg.UI = config.UIConfig{Banner: "b", BannerLevel: "info", LoginHelp: "h", SupportEmail: "p@example.com"}
+	hs.srv.ui.Set(config.UIConfig{Banner: "b", BannerLevel: "info", LoginHelp: "h", SupportEmail: "p@example.com"})
 	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady, Message: "kagent is ready"}
 	pages := []string{hs.do("GET", "/", nil, nil).Body.String(), hs.do("GET", "/?expired=1", nil, nil).Body.String()}
 	c := hs.login(t)
@@ -2084,7 +2084,7 @@ func TestPages_NoInlineStyleOrScript(t *testing.T) {
 
 func TestShell_UserMenu(t *testing.T) {
 	hs := newHarness(t, true)
-	hs.srv.cfg.UI.SupportEmail = "platform@example.com"
+	hs.srv.ui.Set(config.UIConfig{SupportEmail: "platform@example.com"})
 	c := hs.login(t)
 	body := hs.do("GET", "/home", nil, c).Body.String()
 	for _, want := range []string{"kagent portal", `<details class="user-menu">`, "jdoe", `href="mailto:platform@example.com"`, "v-test",
@@ -2166,7 +2166,7 @@ func TestCluster_Unavailable(t *testing.T) {
 		clusters.OutcomeUnreachable, clusters.OutcomeDenied, clusters.OutcomeBadCard, clusters.OutcomeUnexpected, clusters.OutcomeCheckFailed} {
 		t.Run(string(oc), func(t *testing.T) {
 			hs := newHarness(t, true)
-			hs.srv.cfg.UI.SupportEmail = "platform@example.com"
+			hs.srv.ui.Set(config.UIConfig{SupportEmail: "platform@example.com"})
 			hs.cl.check = clusters.CheckResult{Outcome: oc, Message: "Unexpected response (HTTP 500)", SSARReason: "SSAR said no", Error: "HTTP 500"}
 			c := hs.login(t)
 			rr := hs.do("GET", "/clusters/site-1/c-abc12", nil, c)
@@ -2408,7 +2408,7 @@ func TestLogin_UsernamePlaceholder(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			hs := newHarness(t, true)
-			hs.srv.cfg.UI.UsernamePlaceholder = tc.set
+			hs.srv.ui.Set(config.UIConfig{UsernamePlaceholder: tc.set})
 			body := hs.do("GET", "/", nil, nil).Body.String()
 			start := strings.Index(body, `<input id="username"`)
 			if start < 0 {

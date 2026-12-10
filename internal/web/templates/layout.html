@@ -9,7 +9,7 @@ may define "crumbs" as <li> items after the brand. */}}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kagent portal</title>
 <link rel="preload" href="/static/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="{{.FaviconURL}}" {{if eq .FaviconType "image/png"}}type="image/png"{{else}}type="image/svg+xml"{{end}}>
 <link rel="stylesheet" href="/static/style.css">
 </head>{{end}}
 
