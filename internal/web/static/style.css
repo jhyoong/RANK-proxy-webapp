@@ -819,6 +819,7 @@ fieldset.ask-q:disabled { opacity: .55; }
   .agent-key { display: none; }
   .agent-name { max-width: 8rem; }
   #log { padding: 20px 16px; }
+  .waiting { margin: 8px 16px 0; }
   .composer-wrap { padding: 8px 12px 12px; }
   .feedback-strip { width: calc(100% - 24px); }
   .msg-user { max-width: 92%; }

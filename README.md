@@ -40,6 +40,8 @@ Tool approval: when a kagent agent pauses to ask for approval of a tool call (`r
 
 Some paused steps can't be answered from the portal, so the card is read-only and says "This request can't be answered from the portal. Open it in kagent's UI.". These are: empty IDs, a subagent without `hitl_parts`, nested subagents, more than one question set in a step, credential requests, malformed or duplicate-key confirmations, item keys the portal can't accept, and steps with more than 50 items.
 
+Sidebar status: each conversation row in the chat sidebar shows a marker (working, needs you, done, failed) and a notice lists conversations waiting for you. The browser polls `GET /clusters/{site}/{id}/status?ids=<uuid>,<uuid>` (up to 10 comma-separated conversation IDs, optional `agent`) and gets `{id: state}` with `working`, `input-required`, `completed`, `failed` or `unknown`; a malformed, empty or duplicate ID list gets `400`. An unknown state shows the row's time, not a marker. Each call writes one log line with `event=conversation_status`, `result` (`ok`, `expired`, `forbidden` or `error`), the counts per state, `sessions` and `errors`.
+
 Known limitations:
 
 - On kagent's Go runtime, rejecting in a step that involves a subagent doesn't reach the subagent: `go/adk/pkg/a2a/hitl.go` sets `confirmed=false`, and ADK's `functiontool` returns `ErrConfirmationRejected` before `remote_a2a_tool.go` `handleResume` runs. The portal targets the Python runtime.

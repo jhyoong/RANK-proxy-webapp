@@ -2497,6 +2497,7 @@ func TestStatus_Rejects(t *testing.T) {
 		{"non-uuid", base + "?ids=not-a-uuid", c, 400},
 		{"too many", base + "?ids=" + strings.Join(eleven, ","), c, 400},
 		{"duplicate", base + "?ids=" + convA + "," + convA, c, 400},
+		{"trailing comma", base + "?ids=" + convA + ",", c, 400},
 		{"unknown cluster", "/clusters/site-1/c-nope/status?ids=" + convA, c, 404},
 		{"bad agent", base + "?agent=../x&ids=" + convA, c, 404},
 	} {

@@ -276,21 +276,54 @@ const statusParallel = 4
 // read, is StateUnknown. The error is non-nil only for ErrExpired,
 // ErrForbidden or a failed list.
 func (s *Service) Status(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error) {
-	list, err := s.listed(ctx, sites, row, agent)
+	var (
+		out      = make(map[string]string, len(ids))
+		result   = "ok"
+		sessions int
+		errCount int
+		retErr   error
+	)
+	// Every path writes one event=conversation_status line.
+	defer func() {
+		counts := map[string]int{}
+		for _, st := range out {
+			counts[st]++
+		}
+		args := []any{"event", "conversation_status", "site", row.Site, "cluster", row.ID, "agent", agent.String(),
+			"result", result, "ids", len(ids), "sessions", sessions,
+			StateWorking, counts[StateWorking], StateInputRequired, counts[StateInputRequired],
+			StateCompleted, counts[StateCompleted], StateFailed, counts[StateFailed], StateUnknown, counts[StateUnknown],
+			"errors", errCount}
+		if errCount > 0 || (result == "error" && !errors.Is(retErr, context.Canceled)) {
+			s.log.Warn("conversation status", args...)
+		} else {
+			s.log.Info("conversation status", args...)
+		}
+	}()
+	list, st, err := s.list(ctx, sites, row, agent)
+	sessions = st.sessions
 	if err != nil {
+		retErr = err
+		switch {
+		case errors.Is(err, ErrExpired):
+			result = "expired"
+		case errors.Is(err, ErrForbidden):
+			result = "forbidden"
+		default:
+			result = "error"
+		}
+		out = map[string]string{}
 		return nil, err
 	}
 	known := make(map[string]bool, len(list))
 	for _, cv := range list {
 		known[cv.ID] = true
 	}
-	out := make(map[string]string, len(ids))
 	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		expired  bool
-		errCount int
-		sem      = make(chan struct{}, statusParallel)
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		expired bool
+		sem     = make(chan struct{}, statusParallel)
 	)
 	for _, id := range ids {
 		if !known[id] || id == "" {
@@ -311,6 +344,8 @@ func (s *Service) Status(ctx context.Context, sites []auth.SiteResult, row clust
 			case errors.Is(err, ErrExpired):
 				expired = true
 				out[id] = StateUnknown
+			case errors.Is(err, context.Canceled):
+				out[id] = StateUnknown // client navigated away; not a failure
 			case err != nil:
 				errCount++
 				out[id] = StateUnknown
@@ -321,20 +356,9 @@ func (s *Service) Status(ctx context.Context, sites []auth.SiteResult, row clust
 	}
 	wg.Wait()
 	if expired {
+		result = "expired"
+		retErr = ErrExpired
 		return nil, ErrExpired
-	}
-	counts := map[string]int{}
-	for _, st := range out {
-		counts[st]++
-	}
-	args := []any{"event", "conversation_status", "site", row.Site, "cluster", row.ID, "agent", agent.String(),
-		"ids", len(ids), StateWorking, counts[StateWorking], StateInputRequired, counts[StateInputRequired],
-		StateCompleted, counts[StateCompleted], StateFailed, counts[StateFailed], StateUnknown, counts[StateUnknown],
-		"errors", errCount}
-	if errCount > 0 {
-		s.log.Warn("conversation status", args...)
-	} else {
-		s.log.Info("conversation status", args...)
 	}
 	return out, nil
 }

@@ -340,8 +340,39 @@ func TestStatus_ListsOnce(t *testing.T) {
 	if n := e.f.SessionListCalls(); n != 1 {
 		t.Fatalf("list calls %d", n)
 	}
-	if !strings.Contains(e.logs.String(), "event=conversation_status") {
-		t.Fatalf("log %q", e.logs.String())
+	l := e.logs.String()
+	if !strings.Contains(l, "event=conversation_status") || !strings.Contains(l, "result=ok") || !strings.Contains(l, "sessions=2") {
+		t.Fatalf("log %q", l)
+	}
+	if strings.Contains(l, "history_list") || strings.Contains(l, "conversation list") {
+		t.Fatalf("status logged a list line: %q", l)
+	}
+}
+
+func TestStatus_LogsEveryPath(t *testing.T) {
+	ids := []string{uid(1)}
+	for code, result := range map[int]string{401: "expired", 403: "forbidden", 500: "error"} {
+		e := setup(t, ranchertest.FakeCluster{SessionStatus: code, Sessions: []ranchertest.FakeSession{{ID: uid(1), AgentID: agentID, TasksJSON: oneTask}}})
+		_, _ = e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), ids)
+		l := e.logs.String()
+		if strings.Count(l, "event=conversation_status") != 1 || !strings.Contains(l, "result="+result) {
+			t.Fatalf("list %d: log %q", code, l)
+		}
+	}
+	e := statusEnv(t, ranchertest.FakeSession{ID: uid(1), AgentID: agentID, TasksJSON: oneTask, TasksStatus: 401})
+	_, _ = e.svc.Status(context.Background(), e.sites, e.row, kagentCfg.Default(), ids)
+	if l := e.logs.String(); strings.Count(l, "event=conversation_status") != 1 || !strings.Contains(l, "result=expired") {
+		t.Fatalf("tasks 401: log %q", l)
+	}
+}
+
+func TestStatus_CanceledIsNotAnError(t *testing.T) {
+	e := statusEnv(t, ranchertest.FakeSession{ID: uid(1), AgentID: agentID, TasksJSON: oneTask})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = e.svc.Status(ctx, e.sites, e.row, kagentCfg.Default(), []string{uid(1)})
+	if l := e.logs.String(); strings.Contains(l, "level=WARN") || strings.Contains(l, "errors=1") {
+		t.Fatalf("canceled escalated: %q", l)
 	}
 }
 
