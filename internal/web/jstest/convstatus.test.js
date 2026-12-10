@@ -125,3 +125,17 @@ test('load drops malformed entries; apply/toAsk tolerate result and null results
   assert.deepEqual(CS.apply(w, null, 5, 1000), w);
   assert.deepEqual(CS.apply(w, undefined, 5, 1000), w);
 });
+
+test('unknown on a working or input-required entry shows no marker and no waiting notice', () => {
+  for (const [state, mk] of [['working', 'working'], ['input-required', 'needs']]) {
+    let w = W({ a: { state, checkedAt: 1 } });
+    assert.equal(CS.marker(w, 'a'), mk);
+    w = CS.apply(w, { a: 'unknown' }, 10, 1000000);
+    assert.equal(w.ids.a.state, state);
+    assert.equal(CS.marker(w, 'a'), '');
+    assert.deepEqual(CS.waiting(w, ['a'], null), []);
+    assert.deepEqual(CS.toAsk(w, [], null, 11, { initial: true, slowDue: true }).ids, ['a']);
+    w = CS.apply(w, { a: state }, 20, 1000000);
+    assert.equal(CS.marker(w, 'a'), mk);
+  }
+});

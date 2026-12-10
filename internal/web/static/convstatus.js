@@ -93,6 +93,7 @@
   function marker(watch, id) {
     var e = watch.ids[id];
     if (!e) return '';
+    if (e.unknownSince !== undefined && active(e.state)) return '';
     if (e.state === 'working') return 'working';
     if (e.state === 'input-required') return 'needs';
     if (e.state === 'done') return 'done';
@@ -103,7 +104,7 @@
   function waiting(watch, rowIds, openId) {
     return rowIds.filter(function (id) {
       var e = watch.ids[id];
-      return id !== openId && e && e.state === 'input-required';
+      return id !== openId && e && e.state === 'input-required' && e.unknownSince === undefined;
     });
   }
 
