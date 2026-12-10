@@ -208,3 +208,57 @@ func TestRun_WarnsWhenTrustedProxiesEmpty(t *testing.T) {
 		t.Fatalf("warned with trusted proxies set: %s", out)
 	}
 }
+
+func TestRun_UIReload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the 10s ui poll")
+	}
+	u, ca := ranchertest.NewTLS(t, &ranchertest.Fake{})
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(banner string) {
+		cfg := "listen: 127.0.0.1:0\nkagent:\n  agent_name: test-agent\nui:\n  banner: \"" + banner + "\"\nsites:\n  - name: site-1\n    url: " + u + "\n    ca_file: " + ca + "\n"
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"-config", cfgPath}, io.Discard, ready) }()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	get := func() string {
+		resp, err := http.Get("http://" + addr + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if body := get(); !strings.Contains(body, "one") {
+		t.Fatalf("initial body lacks banner: %s", body)
+	}
+	write("two")
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(get(), "two") {
+		if time.Now().After(deadline) {
+			t.Fatal("banner never changed to two")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no shutdown")
+	}
+}

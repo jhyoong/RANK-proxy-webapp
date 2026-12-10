@@ -95,7 +95,7 @@ func newFeedbackLink(d pageData, source string) feedbackLink {
 // of the built-in page keep working; POST /feedback is then 404, so
 // feedback never ends up split between the log and the external form.
 func (s *server) feedbackPage(w http.ResponseWriter, r *http.Request) {
-	if ext := s.cfg.UI.FeedbackURL; ext != "" {
+	if ext := s.ui.Get().FeedbackURL; ext != "" {
 		http.Redirect(w, r, ext, http.StatusFound)
 		return
 	}
@@ -113,7 +113,7 @@ func (s *server) feedbackPage(w http.ResponseWriter, r *http.Request) {
 // form, answers with a page) or from the chat strip (CSRF in X-CSRF-Token,
 // answers with a bare status code), and logs it as one feedback event.
 func (s *server) feedbackSubmit(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.UI.FeedbackURL != "" {
+	if s.ui.Get().FeedbackURL != "" {
 		http.NotFound(w, r)
 		return
 	}

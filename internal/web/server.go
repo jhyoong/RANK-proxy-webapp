@@ -8,10 +8,8 @@ package web
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -82,7 +80,7 @@ type server struct {
 	ipLim   *ratelimit.Limiter
 	fbLim   *ratelimit.Limiter
 	trusted []netip.Prefix
-	logoURL string // "" when ui.logo_file is not set
+	ui      *config.LiveUI // the hot-reloaded ui section; read once per request
 
 	mu       sync.Mutex
 	active   map[string]bool // session IDs with a running chat reply
@@ -90,13 +88,13 @@ type server struct {
 }
 
 // New returns the portal's HTTP handler.
-func New(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (http.Handler, error) {
-	_, hd, err := build(cfg, a, c, ch, h, store, version, log)
+func New(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (http.Handler, error) {
+	_, hd, err := build(cfg, ui, a, c, ch, h, store, version, log)
 	return hd, err
 }
 
-func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (*server, http.Handler, error) {
-	s := &server{cfg: cfg, authn: a, cl: c, ch: ch, hist: h, now: time.Now, store: store, version: version, log: log,
+func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (*server, http.Handler, error) {
+	s := &server{cfg: cfg, ui: ui, authn: a, cl: c, ch: ch, hist: h, now: time.Now, store: store, version: version, log: log,
 		pages: map[string]*template.Template{}, active: map[string]bool{}, deciding: map[string]bool{}}
 	for _, p := range cfg.Login.TrustedProxies {
 		pf, err := netip.ParsePrefix(p)
@@ -148,18 +146,32 @@ func build(cfg *config.Config, a Authn, c Clusters, ch Chat, h History, store *s
 		files.ServeHTTP(w, r)
 	}))
 	// The tab icon: browsers ask for /favicon.ico whatever the page says.
-	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.svg", http.StatusMovedPermanently))
-	if logo := cfg.UI.Logo; len(logo) > 0 {
-		// ui.logo_file, read at startup. The page links it with ?v=<hash>, so a
-		// new logo after a restart is a new URL and the old one can be cached.
-		sum := sha256.Sum256(logo)
-		s.logoURL = "/brand/logo.png?v=" + hex.EncodeToString(sum[:6])
-		mux.HandleFunc("GET /brand/logo.png", func(w http.ResponseWriter, _ *http.Request) {
+	// Not a permanent redirect: ui.favicon_file can change while running.
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		url, _ := faviconLink(s.ui.Get())
+		http.Redirect(w, r, url, http.StatusFound)
+	})
+	// ui.logo_file and ui.favicon_file, swapped live. The page links them
+	// with ?v=<hash>, so a changed image is a new URL and the old one can be cached.
+	// Only a request whose ?v= is the current hash gets the long-lived cache
+	// header; a stale or missing v still gets the current bytes but stays
+	// no-store, so old URLs never cache new bytes.
+	image := func(get func(config.UIConfig) ([]byte, string)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			b, sum := get(s.ui.Get())
+			if len(b) == 0 {
+				http.NotFound(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			_, _ = w.Write(logo)
-		})
+			if v := r.URL.Query().Get("v"); v != "" && v == sum {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			_, _ = w.Write(b)
+		}
 	}
+	mux.HandleFunc("GET /brand/logo.png", image(func(u config.UIConfig) ([]byte, string) { return u.Logo, u.LogoSum }))
+	mux.HandleFunc("GET /brand/favicon.png", image(func(u config.UIConfig) ([]byte, string) { return u.Favicon, u.FaviconSum }))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(version + "\n")) })
 	// Defence in depth on top of the per-form CSRF tokens: reject unsafe
@@ -275,6 +287,16 @@ type pageData struct {
 	FeedbackFrom string
 	// LogoURL is the ui.logo_file image, or "" for the built-in mark.
 	LogoURL string
+	// FaviconURL and FaviconType: the ui.favicon_file image, or the built-in SVG.
+	FaviconURL  string
+	FaviconType string
+}
+
+func faviconLink(ui config.UIConfig) (url, typ string) {
+	if ui.FaviconSum != "" {
+		return "/brand/favicon.png?v=" + ui.FaviconSum, "image/png"
+	}
+	return "/static/favicon.svg", "image/svg+xml"
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, code int, page string, d pageData) {
@@ -284,9 +306,14 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, code int, page s
 		d.FeedbackFrom = d.Feedback.From
 	}
 	d.Version = s.version
-	d.UI = s.cfg.UI
-	d.LogoURL = s.logoURL
-	d.Help = helpParagraphs(s.cfg.UI.LoginHelp)
+	ui := s.ui.Get()
+	d.UI = ui
+	d.LogoURL = ""
+	if ui.LogoSum != "" {
+		d.LogoURL = "/brand/logo.png?v=" + ui.LogoSum
+	}
+	d.FaviconURL, d.FaviconType = faviconLink(ui)
+	d.Help = helpParagraphs(ui.LoginHelp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
 	if err := s.pages[page].ExecuteTemplate(w, page+".html", d); err != nil {

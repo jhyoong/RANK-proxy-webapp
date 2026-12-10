@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"image"
 	"image/png"
@@ -307,7 +308,18 @@ func TestUI_Invalid(t *testing.T) {
 		"feedback space":      `feedback_url: "https://wiki.example/a b"`,
 		"long placeholder":    "username_placeholder: " + strings.Repeat("a", 101),
 		"placeholder newline": `username_placeholder: "a\nb"`,
+		"long title":          "login_title: " + strings.Repeat("a", 121),
+		"title newline":       `login_title: "a\nb"`,
+		"long intro":          "login_intro: " + strings.Repeat("a", 601),
 	}
+	dir := t.TempDir()
+	notPNG := filepath.Join(dir, "fav.txt")
+	_ = os.WriteFile(notPNG, []byte("nope"), 0o600)
+	bigFav := filepath.Join(dir, "big.png")
+	_ = os.WriteFile(bigFav, append(pngBytes(t), make([]byte, MaxFaviconBytes)...), 0o600)
+	cases["favicon missing"] = "favicon_file: " + filepath.Join(dir, "nope.png")
+	cases["favicon not png"] = "favicon_file: " + notPNG
+	cases["favicon too big"] = "favicon_file: " + bigFav
 	for name, line := range cases {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Load(writeConfig(t, minimal+"ui:\n  "+line+"\n")); err == nil {
@@ -389,5 +401,98 @@ func TestUI_LogoFileInvalid(t *testing.T) {
 				t.Fatalf("err %v", err)
 			}
 		})
+	}
+}
+
+func TestUI_TitleIntroDefaults(t *testing.T) {
+	c, err := Load(writeConfig(t, minimal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UI.Title() != DefaultLoginTitle || c.UI.Intro() != DefaultLoginIntro {
+		t.Fatalf("defaults: %q %q", c.UI.Title(), c.UI.Intro())
+	}
+	c, err = Load(writeConfig(t, minimal+"ui:\n  login_title: Hi\n  login_intro: Body\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UI.Title() != "Hi" || c.UI.Intro() != "Body" {
+		t.Fatalf("custom: %q %q", c.UI.Title(), c.UI.Intro())
+	}
+}
+
+func TestUI_FaviconLoaded(t *testing.T) {
+	fav := filepath.Join(t.TempDir(), "fav.png")
+	want := pngBytes(t)
+	if err := os.WriteFile(fav, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(writeConfig(t, minimal+"ui:\n  favicon_file: "+fav+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(c.UI.Favicon, want) {
+		t.Fatalf("favicon not loaded: %d bytes", len(c.UI.Favicon))
+	}
+	if _, err := hex.DecodeString(c.UI.FaviconSum); err != nil || len(c.UI.FaviconSum) != 12 {
+		t.Fatalf("favicon sum %q", c.UI.FaviconSum)
+	}
+	if c.UI.LogoSum != "" {
+		t.Fatalf("logo sum %q without a logo", c.UI.LogoSum)
+	}
+}
+
+func TestLoadUI(t *testing.T) {
+	badSite := "kagent:\n  agent_name: a\nsites:\n  - name: s\n    url: ://bad\nui:\n  login_title: Hi\n"
+	u, _, err := LoadUI(writeConfig(t, badSite))
+	if err != nil || u.Title() != "Hi" || u.BannerLevel != "info" {
+		t.Fatalf("LoadUI with bad site: %+v, %v", u, err)
+	}
+	if _, _, err := LoadUI(writeConfig(t, minimal+"bogus: 1\n")); err == nil {
+		t.Fatal("unknown top-level key accepted")
+	}
+	if _, _, err := LoadUI(writeConfig(t, minimal+"ui:\n  bogus: 1\n")); err == nil {
+		t.Fatal("unknown ui key accepted")
+	}
+	if _, _, err := LoadUI(writeConfig(t, minimal+"ui:\n  banner_level: loud\n")); err == nil {
+		t.Fatal("invalid ui accepted")
+	}
+	p := writeConfig(t, minimal+"ui:\n  banner: one\n")
+	_, d1, err := LoadUI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, bytes.ReplaceAll(raw, []byte("banner: one"), []byte("banner: two\n  login_title: x")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, d2, err := LoadUI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1 != d2 {
+		t.Fatalf("digest differs across ui-only changes: %s %s", d1, d2)
+	}
+	if err := os.WriteFile(p, append(bytes.Clone(raw), "api:\n  timeout: 5s\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, d3, err := LoadUI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d3 == d1 {
+		t.Fatal("digest unchanged after api.timeout change")
+	}
+}
+
+func TestLoad_OtherDigest(t *testing.T) {
+	p := writeConfig(t, minimal+"ui:\n  banner: x\n")
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, d, err := LoadUI(p)
+	if err != nil || c.OtherDigest == "" || c.OtherDigest != d {
+		t.Fatalf("OtherDigest %q, LoadUI digest %q, err %v", c.OtherDigest, d, err)
 	}
 }

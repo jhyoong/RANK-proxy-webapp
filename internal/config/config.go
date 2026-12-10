@@ -3,7 +3,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image/png"
@@ -33,6 +35,9 @@ type Config struct {
 	UI           UIConfig       `yaml:"ui"`
 	// Sites are tried in order at login; Sites[0] is "site 1".
 	Sites []Site `yaml:"sites"`
+	// OtherDigest is a digest of the file without its ui: section, so a
+	// watcher can tell when something other than ui: changed.
+	OtherDigest string `yaml:"-"`
 }
 
 // TLSConfig enables HTTPS on the portal itself. Both empty means plain HTTP.
@@ -181,9 +186,48 @@ type UIConfig struct {
 	UsernamePlaceholder *string `yaml:"username_placeholder"`
 	// LogoFile is a PNG on the portal's disk (e.g. a mounted ConfigMap or
 	// Secret) shown as the brand logo in the top bar and on the login page.
-	// It is read once at startup; Logo holds its bytes.
+	// It is read at startup and again whenever the ui section is reloaded;
+	// Logo holds its bytes.
 	LogoFile string `yaml:"logo_file"`
 	Logo     []byte `yaml:"-"`
+	// LogoSum is a 12-hex-character tag of Logo's bytes, "" with no logo.
+	LogoSum string `yaml:"-"`
+	// LoginTitle is the login page heading, one line of at most 120
+	// characters. Read it through Title.
+	LoginTitle string `yaml:"login_title"`
+	// LoginIntro is the plain-text paragraph under the heading, at most 600
+	// characters. Read it through Intro.
+	LoginIntro string `yaml:"login_intro"`
+	// FaviconFile is a PNG of at most MaxFaviconBytes; empty means the
+	// built-in favicon.
+	FaviconFile string `yaml:"favicon_file"`
+	Favicon     []byte `yaml:"-"`
+	FaviconSum  string `yaml:"-"`
+}
+
+// MaxFaviconBytes caps ui.favicon_file.
+const MaxFaviconBytes = 128 << 10
+
+// Defaults for ui.login_title and ui.login_intro.
+const (
+	DefaultLoginTitle = "Ask about your clusters in plain language"
+	DefaultLoginIntro = "kagent is an AI assistant for Rancher-managed clusters. It looks things up for you and explains what it finds, and it asks before it changes anything."
+)
+
+// Title returns the login page heading.
+func (u UIConfig) Title() string {
+	if u.LoginTitle == "" {
+		return DefaultLoginTitle
+	}
+	return u.LoginTitle
+}
+
+// Intro returns the login page intro paragraph.
+func (u UIConfig) Intro() string {
+	if u.LoginIntro == "" {
+		return DefaultLoginIntro
+	}
+	return u.LoginIntro
 }
 
 // MaxLogoBytes caps ui.logo_file.
@@ -230,7 +274,52 @@ func Load(path string) (*Config, error) {
 	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	digest, err := otherDigest(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	c.OtherDigest = digest
 	return &c, nil
+}
+
+// LoadUI reads only the ui: section of the config file at path, validated as
+// in Load. Nothing else is validated, though unknown keys anywhere are
+// rejected. The second result is the digest of the rest of the file (see
+// Config.OtherDigest).
+func LoadUI(path string) (UIConfig, string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return UIConfig{}, "", fmt.Errorf("read config: %w", err)
+	}
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil {
+		return UIConfig{}, "", fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if err := c.UI.load(); err != nil {
+		return UIConfig{}, "", fmt.Errorf("config %s: %w", path, err)
+	}
+	digest, err := otherDigest(raw)
+	if err != nil {
+		return UIConfig{}, "", fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return c.UI, digest, nil
+}
+
+// otherDigest is the hex SHA-256 of the YAML with its top-level ui key removed.
+func otherDigest(raw []byte) (string, error) {
+	var m map[string]any
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		return "", err
+	}
+	delete(m, "ui")
+	b, err := yaml.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (c *Config) applyDefaults() {
@@ -294,9 +383,6 @@ func (c *Config) applyDefaults() {
 	if c.Chat.Heartbeat == 0 {
 		c.Chat.Heartbeat = 15 * time.Second
 	}
-	if c.UI.BannerLevel == "" {
-		c.UI.BannerLevel = "info"
-	}
 }
 
 func (c *Config) validate() error {
@@ -344,39 +430,8 @@ func (c *Config) validate() error {
 	if c.Chat.IdleTimeout > c.Chat.MaxDuration {
 		return errors.New("chat: idle_timeout must not exceed max_duration")
 	}
-	if c.UI.BannerLevel != "info" && c.UI.BannerLevel != "warning" {
-		return fmt.Errorf("ui.banner_level %q must be info or warning", c.UI.BannerLevel)
-	}
-	if utf8.RuneCountInString(c.UI.Banner) > 300 {
-		return errors.New("ui.banner must be at most 300 characters")
-	}
-	if strings.ContainsAny(c.UI.Banner, "\r\n") {
-		return errors.New("ui.banner must be a single line")
-	}
-	if utf8.RuneCountInString(c.UI.LoginHelp) > 2000 {
-		return errors.New("ui.login_help must be at most 2000 characters")
-	}
-	if e := c.UI.SupportEmail; e != "" {
-		addr, err := mail.ParseAddress(e)
-		if err != nil || addr.Name != "" || addr.Address != e {
-			return fmt.Errorf("ui.support_email %q must be a bare email address", e)
-		}
-	}
-	if p := c.UI.Placeholder(); utf8.RuneCountInString(p) > 100 || strings.ContainsAny(p, "\r\n") {
-		return errors.New("ui.username_placeholder must be a single line of at most 100 characters")
-	}
-	if f := c.UI.LogoFile; f != "" {
-		logo, err := readLogo(f)
-		if err != nil {
-			return fmt.Errorf("ui.logo_file: %w", err)
-		}
-		c.UI.Logo = logo
-	}
-	if f := c.UI.FeedbackURL; f != "" {
-		u, err := url.Parse(f)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(f, " \t\r\n") || len(f) > 2048 {
-			return fmt.Errorf("ui.feedback_url %q must be an absolute https:// URL", f)
-		}
+	if err := c.UI.load(); err != nil {
+		return err
 	}
 	for _, f := range []struct{ name, v string }{
 		{"namespace", c.Kagent.Namespace},
@@ -430,22 +485,85 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// readLogo reads a PNG of at most MaxLogoBytes.
-func readLogo(path string) ([]byte, error) {
+// readPNG reads a PNG of at most max bytes.
+func readPNG(path string, max int) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, MaxLogoBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > MaxLogoBytes {
-		return nil, fmt.Errorf("%s is larger than %d KiB", path, MaxLogoBytes>>10)
+	if len(b) > max {
+		return nil, fmt.Errorf("%s is larger than %d KiB", path, max>>10)
 	}
 	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
 		return nil, fmt.Errorf("%s is not a PNG image", path)
 	}
 	return b, nil
+}
+
+// load applies the ui defaults, validates the section and reads its images.
+func (u *UIConfig) load() error {
+	if u.BannerLevel == "" {
+		u.BannerLevel = "info"
+	}
+	if u.BannerLevel != "info" && u.BannerLevel != "warning" {
+		return fmt.Errorf("ui.banner_level %q must be info or warning", u.BannerLevel)
+	}
+	if utf8.RuneCountInString(u.Banner) > 300 {
+		return errors.New("ui.banner must be at most 300 characters")
+	}
+	if strings.ContainsAny(u.Banner, "\r\n") {
+		return errors.New("ui.banner must be a single line")
+	}
+	if utf8.RuneCountInString(u.LoginTitle) > 120 || strings.ContainsAny(u.LoginTitle, "\r\n") {
+		return errors.New("ui.login_title must be a single line of at most 120 characters")
+	}
+	if utf8.RuneCountInString(u.LoginIntro) > 600 {
+		return errors.New("ui.login_intro must be at most 600 characters")
+	}
+	if utf8.RuneCountInString(u.LoginHelp) > 2000 {
+		return errors.New("ui.login_help must be at most 2000 characters")
+	}
+	if e := u.SupportEmail; e != "" {
+		addr, err := mail.ParseAddress(e)
+		if err != nil || addr.Name != "" || addr.Address != e {
+			return fmt.Errorf("ui.support_email %q must be a bare email address", e)
+		}
+	}
+	if p := u.Placeholder(); utf8.RuneCountInString(p) > 100 || strings.ContainsAny(p, "\r\n") {
+		return errors.New("ui.username_placeholder must be a single line of at most 100 characters")
+	}
+	u.Logo, u.LogoSum, u.Favicon, u.FaviconSum = nil, "", nil, ""
+	if f := u.LogoFile; f != "" {
+		logo, err := readPNG(f, MaxLogoBytes)
+		if err != nil {
+			return fmt.Errorf("ui.logo_file: %w", err)
+		}
+		u.Logo, u.LogoSum = logo, imageSum(logo)
+	}
+	if f := u.FaviconFile; f != "" {
+		fav, err := readPNG(f, MaxFaviconBytes)
+		if err != nil {
+			return fmt.Errorf("ui.favicon_file: %w", err)
+		}
+		u.Favicon, u.FaviconSum = fav, imageSum(fav)
+	}
+	if f := u.FeedbackURL; f != "" {
+		u, err := url.Parse(f)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(f, " \t\r\n") || len(f) > 2048 {
+			return fmt.Errorf("ui.feedback_url %q must be an absolute https:// URL", f)
+		}
+	}
+	return nil
+}
+
+// imageSum is the first 6 bytes of the SHA-256 of b in hex, the tag the
+// web UI puts in image URLs.
+func imageSum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
 }

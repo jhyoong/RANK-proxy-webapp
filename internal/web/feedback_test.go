@@ -12,6 +12,7 @@ import (
 
 	"github.com/jhyoong/RANK-proxy-webapp/internal/a2a"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/clusters"
+	"github.com/jhyoong/RANK-proxy-webapp/internal/config"
 	"github.com/jhyoong/RANK-proxy-webapp/internal/history"
 )
 
@@ -379,7 +380,7 @@ const fbExternal = "https://wiki.example/forms/feedback?a=1&b=2"
 func newFBExternal(t *testing.T) fbHarness {
 	t.Helper()
 	f := newFB(t)
-	f.srv.cfg.UI.FeedbackURL = fbExternal
+	f.srv.ui.Set(config.UIConfig{FeedbackURL: fbExternal})
 	return f
 }
 

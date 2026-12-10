@@ -78,7 +78,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, ready chan<- stri
 
 	store := session.NewStore(cfg.Session.IdleTimeout, cfg.Session.AbsoluteTimeout, cfg.Session.MaxPerUser, time.Now)
 	authn := auth.New(clients, cfg.Session.AbsoluteTimeout, log)
-	handler, err := web.New(cfg, authn, clusters.New(apiClients, cfg.Kagent, cfg.Clusters.IncludeLocal, log),
+	live := config.NewLiveUI(cfg.UI)
+	handler, err := web.New(cfg, live, authn, clusters.New(apiClients, cfg.Kagent, cfg.Clusters.IncludeLocal, log),
 		chat.New(apiClients, cfg.Kagent, cfg.Chat, log), history.New(apiClients, cfg.Kagent, cfg.Chat.MaxDuration, log), store, version, log)
 	if err != nil {
 		return err
@@ -101,6 +102,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, ready chan<- stri
 		log.Warn("login.trusted_proxies is empty: behind an ingress the per-IP login limit sees the ingress address for every user, so all users share one bucket",
 			"event", "config_warning")
 	}
+
+	// Re-read the ui section (and the files it names) until shutdown.
+	go live.Watch(ctx, *cfgPath, cfg.OtherDigest, 10*time.Second, log)
 
 	go func() {
 		t := time.NewTicker(time.Minute)
