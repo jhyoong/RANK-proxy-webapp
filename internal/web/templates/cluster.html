@@ -10,7 +10,7 @@
     {{else if eq .HistoryError "failed"}}<p class="notice">Couldn't load conversation history. <a href="{{.PageHref}}">Retry</a></p>
     {{end}}
     <ul id="convs">
-      {{range .Conversations}}<li><a href="?{{with $.AgentQuery}}{{.}}&{{end}}c={{.ID}}" data-updated="{{rfc3339 .Updated}}"{{if eq .ID $.Current}} aria-current="page"{{end}}>{{.Title}}</a></li>
+      {{range .Conversations}}<li><a href="?{{with $.AgentQuery}}{{.}}&{{end}}c={{.ID}}" data-updated="{{rfc3339 .Updated}}" data-id="{{.ID}}"{{if eq .ID $.Current}} aria-current="page"{{end}}>{{.Title}}</a></li>
       {{end}}
     </ul>
     <div class="sidebar-foot">
@@ -31,6 +31,7 @@
       </details>{{else}}<span class="agent-picker agent-single"><span class="agent-key">Agent</span><span class="agent-name">{{.AgentLabel}}</span></span>{{end}}
       {{with rancherURL .Row.Site .Row.ID}}<a class="btn btn-sm" href="{{.}}" target="_blank" rel="noopener noreferrer">Open in Rancher</a>{{end}}
     </div>
+    <div id="waiting" class="waiting" role="status" hidden></div>
     <div id="log" aria-live="polite">{{if not .Current}}
       <div class="empty start">
         <h2>What would you like to know about {{.Row.DisplayName}}?</h2>

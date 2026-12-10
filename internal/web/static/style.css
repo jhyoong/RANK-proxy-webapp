@@ -34,8 +34,10 @@
  * Chat (cluster page)
  *   .chat-layout      grid: aside.sidebar + #chat.chat-main. Under 900px the sidebar is a drawer toggled by
  *                     input#sidebar-toggle (visually hidden, before .chat-layout) and label.sidebar-toggle
- *   .sidebar          .btn-new, ul#convs > li > a ([aria-current="page"]; span.title, span.when), li.group,
+ *   .sidebar          .btn-new, ul#convs > li > a ([aria-current="page"]; span.title, span.when, span.st, span.sr-only; a[data-state]=working|needs|done|failed), li.group,
  *                     .sidebar-foot (.sidebar-note, .sidebar-feedback)
+ *   .st               status slot in a conversation row: span.spinner, span.st-needs (amber dot) or svg.icon
+ *   .waiting          #waiting notice between .chat-head and #log: another conversation needs the user
  *   .chat-head        h1 (cluster name), .chat-site, .agent-picker (details > summary + ul.agent-menu,
  *                     or span.agent-single when only one agent), Open in Rancher
  *   #log              the conversation column: .start (new conversation: h2, p, .starters > button.starter),
@@ -451,7 +453,7 @@ a.open:hover .go { color: var(--lagoon); }
 
 body.app main:has(.chat-layout) { max-width: none; padding: 0; }
 
-.chat-layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); height: calc(100vh - var(--topbar-h)); }
+.chat-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); height: calc(100vh - var(--topbar-h)); }
 
 .sidebar {
   display: flex;
@@ -472,6 +474,7 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
   align-items: baseline;
   gap: 8px;
   padding: 9px 10px;
+  font-size: .9rem;
   color: var(--ink);
   border-radius: var(--r-sm);
   text-decoration: none;
@@ -482,6 +485,21 @@ body.app main:has(.chat-layout) { max-width: none; padding: 0; }
 #convs li.group { margin: 16px 10px 4px; font-size: .8rem; font-weight: 600; color: var(--pewter); }
 #convs li.group:first-child { margin-top: 4px; }
 #convs .when { flex: none; font-size: .8rem; font-weight: 400; color: var(--pewter); }
+.st { flex: none; display: grid; place-items: center; width: 18px; height: 18px; }
+.st .spinner { width: 14px; height: 14px; border-width: 2px; }
+.st-needs { width: 10px; height: 10px; border-radius: 50%; background: var(--caution); box-shadow: 0 0 0 3px var(--caution-tint); }
+.st .icon { width: 16px; height: 16px; stroke-width: 2.2; }
+#convs a[data-state="done"] .st { color: var(--ok); }
+#convs a[data-state="failed"] .st { color: var(--danger); }
+#convs a[data-state="done"] .title, #convs a[data-state="failed"] .title { font-weight: 700; }
+#convs a[data-state] .when { display: none; }
+#convs li a[data-state="needs"] { color: var(--caution-ink); background: var(--caution-tint); }
+#convs li a[data-state="needs"]:hover { background: #f8e6d3; }
+#convs li a[data-state="needs"][aria-current="page"] { background: var(--caution-tint); box-shadow: inset 3px 0 0 var(--caution); }
+.waiting { display: flex; align-items: center; gap: 10px; margin: 8px 28px 0; padding: 10px 14px; font-size: .95rem; color: var(--caution-ink); background: var(--caution-tint); border: 1px solid var(--caution-rule); border-radius: var(--r-sm); }
+.waiting[hidden] { display: none; }
+.waiting .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--caution); flex: none; }
+.waiting a { margin-left: auto; font-weight: 600; color: var(--caution-ink); }
 .sidebar-foot { margin-top: auto; padding: 14px 10px 0; font-size: .8rem; color: var(--pewter); border-top: 1px solid var(--rule); }
 .sidebar-note { display: flex; gap: 8px; margin: 0 0 10px; }
 .sidebar-note .icon { margin-top: 1px; }
@@ -786,7 +804,7 @@ fieldset.ask-q:disabled { opacity: .55; }
     position: absolute;
     inset: 0 auto 0 0;
     z-index: 10;
-    width: min(290px, 85vw);
+    width: min(340px, 85vw);
     box-shadow: 0 12px 32px -8px rgba(30, 43, 47, .35);
     transform: translateX(-100%);
     visibility: hidden;

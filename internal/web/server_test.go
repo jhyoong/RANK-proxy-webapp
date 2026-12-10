@@ -744,13 +744,14 @@ func TestCluster_Ready(t *testing.T) {
 	hs := newHarness(t, true)
 	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady, Message: "kagent is ready",
 		Card: &rancher.Card{Name: "k8s-agent", Description: "does things", Version: "1.2.3"}}
+	hs.hist.convs = []history.Conversation{{ID: convA, Title: "Pods ready"}}
 	c := hs.login(t)
 	rr := hs.do("GET", "/clusters/site-1/c-abc12", nil, c)
 	body := rr.Body.String()
 	if rr.Code != 200 {
 		t.Fatalf("status %d", rr.Code)
 	}
-	for _, want := range []string{"prod-east", `id="chat"`, `href="/home"`, "Ask kagent about prod-east"} {
+	for _, want := range []string{"prod-east", `id="chat"`, `href="/home"`, "Ask kagent about prod-east", `data-id="` + convA + `"`, `id="waiting"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("cluster page missing %q", want)
 		}
@@ -2277,8 +2278,8 @@ func TestCluster_ReadyRendersSidebar(t *testing.T) {
 
 	body := hs.do("GET", "/clusters/site-1/c-abc12?c="+convB, nil, c).Body.String()
 	for _, want := range []string{`<ul id="convs">`, "Everyone who can use kagent on this cluster sees these conversations.",
-		`<a href="?c=` + convA + `" data-updated="2026-11-20T10:30:00Z">Pods &lt;not&gt; ready</a>`,
-		`<a href="?c=` + convB + `" data-updated="" aria-current="page">Ingress 502</a>`,
+		`<a href="?c=` + convA + `" data-updated="2026-11-20T10:30:00Z" data-id="` + convA + `">Pods &lt;not&gt; ready</a>`,
+		`<a href="?c=` + convB + `" data-updated="" data-id="` + convB + `" aria-current="page">Ingress 502</a>`,
 		`data-transcript-url="/clusters/site-1/c-abc12/conversations/` + convB + `"`,
 		`data-context-id="` + convB + `"`, `id="sidebar-toggle"`, `<li aria-current="page">prod-east</li>`} {
 		if !strings.Contains(body, want) {
