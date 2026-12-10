@@ -82,7 +82,7 @@ func (f fbHarness) one(t *testing.T) map[string]any {
 func TestFeedback_GetNoSessionRedirects(t *testing.T) {
 	hs := newHarness(t, true)
 	rr := hs.do("GET", "/feedback", nil, nil)
-	if rr.Code != 303 || rr.Header().Get("Location") != "/" {
+	if rr.Code != 303 || rr.Header().Get("Location") != "/?next=%2Ffeedback" {
 		t.Fatalf("got %d %q", rr.Code, rr.Header().Get("Location"))
 	}
 }
