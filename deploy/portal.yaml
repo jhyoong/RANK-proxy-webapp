@@ -78,10 +78,17 @@ data:
       # feedback" links open this URL in a new tab, /feedback redirects to it,
       # the chat strip is hidden and nothing is logged.
       feedback_url: ""
-      # Your logo (PNG, max 512 KiB). To use it, create the ConfigMap
-      #   kubectl -n kagent-portal create configmap portal-branding --from-file=logo.png
+      # Your logo (PNG, max 512 KiB) and favicon (PNG, max 128 KiB). To use them, create the ConfigMap
+      #   kubectl -n kagent-portal create configmap portal-branding --from-file=logo.png --from-file=favicon.png
       # uncomment the "branding" mount and volume below, and set:
       # logo_file: /etc/portal-branding/logo.png
+      # favicon_file: /etc/portal-branding/favicon.png
+      # Heading and intro on the login page (defaults are built in):
+      # login_title: Ask about your clusters in plain language   # one line, max 120 characters
+      # login_intro: ""   # plain text, max 600 characters
+      # The ui settings and the files they name are re-read about every 10
+      # seconds; Kubernetes takes about a minute to update a mounted ConfigMap.
+      # An invalid change is logged and ignored. Other sections need a restart.
     sites:
       - name: <site-1-name>
         url: https://<rancher-site-1-host>
@@ -153,6 +160,7 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {memory: 256Mi}
+          # Do not use subPath: a subPath mount never sees ConfigMap updates, so ui changes would need a restart.
           volumeMounts:
             - {name: config, mountPath: /etc/portal, readOnly: true}
             # - {name: branding, mountPath: /etc/portal-branding, readOnly: true}

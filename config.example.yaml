@@ -1,6 +1,13 @@
 # Example portal configuration. Copy, edit and mount at /etc/portal/config.yaml
 # (or pass -config / PORTAL_CONFIG). Placeholder hosts only; no secrets belong here.
 
+# Live reload: the ui: settings below, and the files they name (logo_file,
+# favicon_file), are re-read about every 10 seconds. Kubernetes takes about a
+# minute to update a mounted ConfigMap, so allow that long after an edit. An
+# invalid change is logged (ui_reload_failed) and ignored, and the previous
+# settings stay in force. Every other section needs a restart; the portal
+# logs config_restart_needed when it sees one change.
+
 # Address the portal listens on.
 listen: ":8080"
 
@@ -115,8 +122,19 @@ ui:
   feedback_url: ""
   # Your organisation's logo: a PNG file on the portal's disk (at most 512 KiB),
   # shown in place of the built-in mark in the top bar and on the login page.
-  # Read once at startup; the portal won't start if the file is missing or
-  # not a PNG. Mount it next to this file, e.g. from a ConfigMap with
+  # The portal won't start if the file is missing or not a PNG; if it
+  # breaks later, the change is ignored. Mount it next to this file, e.g. from a ConfigMap with
   # binaryData (see deploy/portal.yaml). Shown 32px tall, so a PNG about
   # 64px tall stays sharp on high-density screens. Empty: the built-in mark.
   logo_file: ""
+  # Heading on the login page. One line, max 120 characters.
+  # Default: Ask about your clusters in plain language
+  login_title: ""
+  # Intro paragraph under the heading. Plain text, max 600 characters.
+  # Default: kagent is an AI assistant for Rancher-managed clusters. It looks
+  # things up for you and explains what it finds, and it asks before it
+  # changes anything.
+  login_intro: ""
+  # Browser tab icon: a PNG file on the portal's disk, at most 128 KiB.
+  # Mount it like logo_file. Empty: the built-in /static/favicon.svg.
+  favicon_file: ""
