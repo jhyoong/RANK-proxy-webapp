@@ -157,7 +157,9 @@ type stubHistory struct {
 	trErr     error
 	paused    *a2a.Pause
 	pausedErr error
-	calls     []string // "list", "transcript:<id>" or "paused:<task>"
+	status    map[string]string
+	statusErr error
+	calls     []string // "list", "transcript:<id>", "paused:<task>" or "status:<id>,<id>"
 	agents    []string // the agent of each call, as ns/name
 }
 
@@ -183,6 +185,14 @@ func (s *stubHistory) Paused(_ context.Context, _ []auth.SiteResult, _ clusters.
 	s.calls = append(s.calls, "paused:"+taskID)
 	s.agents = append(s.agents, agent.String())
 	return s.paused, s.pausedErr
+}
+
+func (s *stubHistory) Status(_ context.Context, _ []auth.SiteResult, _ clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, "status:"+strings.Join(ids, ","))
+	s.agents = append(s.agents, agent.String())
+	return s.status, s.statusErr
 }
 
 func (s *stubHistory) callCount() int {
@@ -2412,6 +2422,86 @@ func TestTranscript_Rejects(t *testing.T) {
 		rr := hs.do("GET", tc.path, nil, tc.cookie)
 		if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("%s: status %d content-type %q", tc.name, rr.Code, rr.Header().Get("Content-Type"))
+		}
+	}
+	if n := hs.hist.callCount(); n != 0 {
+		t.Fatalf("history called %d times", n)
+	}
+}
+
+func TestStatus_Endpoint(t *testing.T) {
+	path := "/clusters/site-1/c-abc12/status?ids=" + convA + "," + convB
+	for _, tc := range []struct {
+		name  string
+		err   error
+		want  int
+		body  string
+		ended bool
+	}{
+		{"ok", nil, 200, `"` + convA + `":"working"`, false},
+		{"forbidden", history.ErrForbidden, 403, `{"error":"forbidden"}`, false},
+		{"expired", history.ErrExpired, 401, `{"error":"expired"}`, true},
+		{"other", fmt.Errorf("boom"), 502, `{"error":"failed"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hs := newHarness(t, true)
+			hs.hist.status = map[string]string{convA: "working", convB: "completed"}
+			hs.hist.statusErr = tc.err
+			c := hs.login(t)
+			rr := hs.do("GET", path, nil, c)
+			if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
+				t.Fatalf("status %d content-type %q", rr.Code, rr.Header().Get("Content-Type"))
+			}
+			if !strings.Contains(rr.Body.String(), tc.body) || strings.Contains(rr.Body.String(), "boom") {
+				t.Fatalf("body %q", rr.Body.String())
+			}
+			if _, ok := hs.store.Get(c.Value); ok == tc.ended {
+				t.Fatalf("session present %v", ok)
+			}
+			if tc.ended {
+				hs.waitLogout(t, 1)
+			}
+			hs.hist.mu.Lock()
+			calls := slices.Clone(hs.hist.calls)
+			hs.hist.mu.Unlock()
+			if !reflect.DeepEqual(calls, []string{"status:" + convA + "," + convB}) {
+				t.Fatalf("history calls %v", calls)
+			}
+			if hs.cl.checkCalls != 0 {
+				t.Fatalf("check calls %d", hs.cl.checkCalls)
+			}
+		})
+	}
+}
+
+func TestStatus_Rejects(t *testing.T) {
+	hs := newHarness(t, true)
+	c := hs.login(t)
+	base := "/clusters/site-1/c-abc12/status"
+	var eleven []string
+	for i := 0; i < 11; i++ {
+		eleven = append(eleven, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	for _, tc := range []struct {
+		name, path string
+		cookie     *http.Cookie
+		want       int
+	}{
+		{"no session", base + "?ids=" + convA, nil, 401},
+		{"ids missing", base, c, 400},
+		{"ids empty", base + "?ids=", c, 400},
+		{"non-uuid", base + "?ids=not-a-uuid", c, 400},
+		{"too many", base + "?ids=" + strings.Join(eleven, ","), c, 400},
+		{"duplicate", base + "?ids=" + convA + "," + convA, c, 400},
+		{"unknown cluster", "/clusters/site-1/c-nope/status?ids=" + convA, c, 404},
+		{"bad agent", base + "?agent=../x&ids=" + convA, c, 404},
+	} {
+		rr := hs.do("GET", tc.path, nil, tc.cookie)
+		if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("%s: status %d content-type %q", tc.name, rr.Code, rr.Header().Get("Content-Type"))
+		}
+		if tc.want == 400 && !strings.Contains(rr.Body.String(), `{"error":"bad_request"}`) {
+			t.Fatalf("%s: body %q", tc.name, rr.Body.String())
 		}
 	}
 	if n := hs.hist.callCount(); n != 0 {

@@ -62,6 +62,7 @@ type History interface {
 	List(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]history.Conversation, error)
 	Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) (history.Transcript, error)
 	Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, contextID, taskID string) (*a2a.Pause, error)
+	Status(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error)
 }
 
 type server struct {
@@ -134,6 +135,7 @@ func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, 
 	mux.HandleFunc("GET /clusters/{site}/{id}", s.cluster)
 	mux.HandleFunc("POST /clusters/{site}/{id}/chat", s.chat)
 	mux.HandleFunc("GET /clusters/{site}/{id}/conversations/{cid}", s.transcript)
+	mux.HandleFunc("GET /clusters/{site}/{id}/status", s.status)
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /feedback", s.feedbackPage)
 	mux.HandleFunc("POST /feedback", s.feedbackSubmit)
