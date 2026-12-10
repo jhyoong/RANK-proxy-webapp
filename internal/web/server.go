@@ -152,20 +152,25 @@ func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, 
 	})
 	// ui.logo_file and ui.favicon_file, swapped live. The page links them
 	// with ?v=<hash>, so a changed image is a new URL and the old one can be cached.
-	image := func(get func(config.UIConfig) []byte) http.HandlerFunc {
+	// Only a request whose ?v= is the current hash gets the long-lived cache
+	// header; a stale or missing v still gets the current bytes but stays
+	// no-store, so old URLs never cache new bytes.
+	image := func(get func(config.UIConfig) ([]byte, string)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			b := get(s.ui.Get())
+			b, sum := get(s.ui.Get())
 			if len(b) == 0 {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if v := r.URL.Query().Get("v"); v != "" && v == sum {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			_, _ = w.Write(b)
 		}
 	}
-	mux.HandleFunc("GET /brand/logo.png", image(func(u config.UIConfig) []byte { return u.Logo }))
-	mux.HandleFunc("GET /brand/favicon.png", image(func(u config.UIConfig) []byte { return u.Favicon }))
+	mux.HandleFunc("GET /brand/logo.png", image(func(u config.UIConfig) ([]byte, string) { return u.Logo, u.LogoSum }))
+	mux.HandleFunc("GET /brand/favicon.png", image(func(u config.UIConfig) ([]byte, string) { return u.Favicon, u.FaviconSum }))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(version + "\n")) })
 	// Defence in depth on top of the per-form CSRF tokens: reject unsafe

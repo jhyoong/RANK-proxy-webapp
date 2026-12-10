@@ -148,6 +148,22 @@ func TestWatch_RestartNeeded(t *testing.T) {
 	}
 }
 
+func TestWatch_RestartNeededRearms(t *testing.T) {
+	p, l, st, buf, log, c := watchSetup(t, minimal+"ui:\n  banner: a\n")
+	step := func(body string, want int) {
+		t.Helper()
+		rewrite(t, p, body)
+		l.poll(p, c.OtherDigest, st, log)
+		if n := strings.Count(buf.String(), "event=config_restart_needed"); n != want {
+			t.Fatalf("%d restart warnings, want %d: %s", n, want, buf.String())
+		}
+	}
+	step(minimal+"api:\n  timeout: 5s\nui:\n  banner: a\n", 1)
+	step(minimal+"api:\n  timeout: 5s\nui:\n  banner: b\n", 1)
+	step(minimal+"ui:\n  banner: b\n", 1)
+	step(minimal+"api:\n  timeout: 5s\nui:\n  banner: b\n", 2)
+}
+
 func TestWatch_StopsOnCancel(t *testing.T) {
 	p, l, _, _, log, c := watchSetup(t, minimal)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -155,3 +155,27 @@ func TestBranding_FeedbackURLLive(t *testing.T) {
 		t.Fatalf("POST /feedback: %d", rr.Code)
 	}
 }
+
+func TestBranding_ImageCacheOnlyForCurrentVersion(t *testing.T) {
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 4, 2)))
+	img := b.Bytes()
+	h, _ := withUI(t, newHarness(t, true), config.UIConfig{
+		Logo: img, LogoSum: sum12(img), Favicon: img, FaviconSum: sum12(img),
+	})
+	for _, path := range []string{"/brand/logo.png", "/brand/favicon.png"} {
+		cur := get(h, path+"?v="+sum12(img))
+		if cc := cur.Header().Get("Cache-Control"); cur.Code != 200 || !strings.Contains(cc, "immutable") {
+			t.Fatalf("%s current v: status %d cache-control %q", path, cur.Code, cc)
+		}
+		for _, q := range []string{"", "?v=stale0000000"} {
+			rr := get(h, path+q)
+			if rr.Code != 200 || rr.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rr.Body.Bytes(), img) {
+				t.Fatalf("%s%s: status %d, %d bytes", path, q, rr.Code, rr.Body.Len())
+			}
+			if cc := rr.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Fatalf("%s%s cache-control %q", path, q, cc)
+			}
+		}
+	}
+}

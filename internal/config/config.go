@@ -186,7 +186,8 @@ type UIConfig struct {
 	UsernamePlaceholder *string `yaml:"username_placeholder"`
 	// LogoFile is a PNG on the portal's disk (e.g. a mounted ConfigMap or
 	// Secret) shown as the brand logo in the top bar and on the login page.
-	// It is read once at startup; Logo holds its bytes.
+	// It is read at startup and again whenever the ui section is reloaded;
+	// Logo holds its bytes.
 	LogoFile string `yaml:"logo_file"`
 	Logo     []byte `yaml:"-"`
 	// LogoSum is a 12-hex-character tag of Logo's bytes, "" with no logo.

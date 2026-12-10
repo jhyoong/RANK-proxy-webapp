@@ -88,7 +88,9 @@ func (l *LiveUI) poll(path, otherDigest string, st *watchState, log *slog.Logger
 		l.Set(ui)
 		log.Info("ui reloaded", "event", "ui_reloaded", "keys", keys)
 	}
-	if other != otherDigest && other != st.warnedOther {
+	if other == otherDigest {
+		st.warnedOther = ""
+	} else if other != st.warnedOther {
 		st.warnedOther = other
 		log.Warn("config changed outside ui; restart to apply", "event", "config_restart_needed")
 	}
