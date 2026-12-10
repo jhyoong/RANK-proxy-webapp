@@ -243,11 +243,15 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cluster disconnected", http.StatusConflict)
 		return
 	}
-	if !s.claim(sess.ID) {
-		http.Error(w, "a reply is already running", http.StatusTooManyRequests)
+	switch s.claim(sess.ID, req.ContextID) {
+	case claimBusy:
+		http.Error(w, "a reply is already running in this conversation", http.StatusTooManyRequests)
+		return
+	case claimTooMany:
+		http.Error(w, "Too many replies are running. Wait for one to finish.", http.StatusTooManyRequests)
 		return
 	}
-	defer s.unclaim(sess.ID)
+	defer s.unclaim(sess.ID, req.ContextID)
 
 	text := req.Text
 	var resume *chat.Resume
@@ -364,22 +368,40 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// claim marks a session as having a running reply. It reports false if one
-// is already running.
-func (s *server) claim(id string) bool {
+const maxRepliesPerLogin = 5
+
+type claimResult int
+
+const (
+	claimOK claimResult = iota
+	claimBusy
+	claimTooMany
+)
+
+// claim marks a conversation as having a running reply. It refuses if the
+// conversation already has one, or if the login is at its cap.
+func (s *server) claim(sessID, contextID string) claimResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active[id] {
-		return false
+	key := sessID + "/" + contextID
+	if s.running[key] {
+		return claimBusy
 	}
-	s.active[id] = true
-	return true
+	if s.replies[sessID] >= maxRepliesPerLogin {
+		return claimTooMany
+	}
+	s.running[key] = true
+	s.replies[sessID]++
+	return claimOK
 }
 
-func (s *server) unclaim(id string) {
+func (s *server) unclaim(sessID, contextID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.active, id)
+	delete(s.running, sessID+"/"+contextID)
+	if s.replies[sessID]--; s.replies[sessID] <= 0 {
+		delete(s.replies, sessID)
+	}
 }
 
 // claimTask marks a paused task as being decided. It reports false if a

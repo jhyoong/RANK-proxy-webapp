@@ -578,7 +578,7 @@ func TestChat_LongReplyNotCutByReadDeadline(t *testing.T) {
 	c := hs.login(t)
 	ts := httptest.NewServer(hs.h)
 	defer ts.Close()
-	resp := liveChat(t, context.Background(), ts.URL, hs, c, "slow")
+	resp := liveChat(t, context.Background(), ts.URL, hs, c, "slow", testCtxID)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(b), "event: done\n") {
@@ -1394,9 +1394,9 @@ func TestChat_Rejects(t *testing.T) {
 }
 
 // liveChat posts to a real server so the response streams.
-func liveChat(t *testing.T, ctx context.Context, base string, hs harness, c *http.Cookie, text string) *http.Response {
+func liveChat(t *testing.T, ctx context.Context, base string, hs harness, c *http.Cookie, text, contextID string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/clusters/site-1/c-abc12/chat", strings.NewReader(chatBody(text, testCtxID)))
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"/clusters/site-1/c-abc12/chat", strings.NewReader(chatBody(text, contextID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1424,7 +1424,7 @@ func (hs harness) waitIdle(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		hs.srv.mu.Lock()
-		n := len(hs.srv.active)
+		n := len(hs.srv.replies)
 		hs.srv.mu.Unlock()
 		if n == 0 {
 			return
@@ -1436,33 +1436,93 @@ func (hs harness) waitIdle(t *testing.T) {
 	}
 }
 
-func TestChat_OneReplyPerSession(t *testing.T) {
+// ctxN returns a valid context ID distinct for each n in 0..99.
+func ctxN(n int) string {
+	return fmt.Sprintf("123e4567-e89b-42d3-a456-4266141740%02d", n)
+}
+
+func TestChat_OneReplyPerConversation(t *testing.T) {
 	hs := newHarness(t, true)
 	ts := httptest.NewServer(hs.h)
 	defer ts.Close()
 	c1, c2 := hs.login(t), hs.login(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	first := liveChat(t, ctx, ts.URL, hs, c1, "block")
+	x, y := ctxN(1), ctxN(2)
+	first := liveChat(t, ctx, ts.URL, hs, c1, "block", x)
 	defer first.Body.Close()
 	if first.StatusCode != 200 {
 		t.Fatalf("first %d", first.StatusCode)
 	}
 	waitFor(t, hs.ch.started, "first Send")
 
-	second := liveChat(t, context.Background(), ts.URL, hs, c1, "hi")
-	second.Body.Close()
-	if second.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("second %d, want 429", second.StatusCode)
+	same := liveChat(t, context.Background(), ts.URL, hs, c1, "hi", x)
+	b, _ := io.ReadAll(same.Body)
+	same.Body.Close()
+	if same.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "already running in this conversation") {
+		t.Fatalf("same conversation %d %q, want 429", same.StatusCode, b)
 	}
-	other := liveChat(t, context.Background(), ts.URL, hs, c2, "hi")
-	b, _ := io.ReadAll(other.Body)
+	diff := liveChat(t, context.Background(), ts.URL, hs, c1, "hi", y)
+	b, _ = io.ReadAll(diff.Body)
+	diff.Body.Close()
+	if diff.StatusCode != 200 || !strings.Contains(string(b), "event: done") {
+		t.Fatalf("other conversation %d %q", diff.StatusCode, b)
+	}
+	other := liveChat(t, context.Background(), ts.URL, hs, c2, "hi", x)
+	b, _ = io.ReadAll(other.Body)
 	other.Body.Close()
 	if other.StatusCode != 200 || !strings.Contains(string(b), "event: done") {
 		t.Fatalf("other session %d %q", other.StatusCode, b)
 	}
-	if n := hs.ch.count(); n != 2 {
-		t.Fatalf("Send calls %d, want 2", n)
+	if n := hs.ch.count(); n != 3 {
+		t.Fatalf("Send calls %d, want 3", n)
+	}
+}
+
+func TestChat_ReplyCapPerLogin(t *testing.T) {
+	hs := newHarness(t, true)
+	ts := httptest.NewServer(hs.h)
+	defer ts.Close()
+	c := hs.login(t)
+	cancels := make([]context.CancelFunc, maxRepliesPerLogin)
+	for i := range cancels {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cancels[i] = cancel
+		resp := liveChat(t, ctx, ts.URL, hs, c, "block", ctxN(i))
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("reply %d: %d", i, resp.StatusCode)
+		}
+		waitFor(t, hs.ch.started, "Send")
+	}
+	extra := liveChat(t, context.Background(), ts.URL, hs, c, "hi", ctxN(50))
+	b, _ := io.ReadAll(extra.Body)
+	extra.Body.Close()
+	if extra.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "Too many replies are running") {
+		t.Fatalf("over cap %d %q, want 429", extra.StatusCode, b)
+	}
+
+	cancels[0]()
+	waitFor(t, hs.ch.ctxDone, "Send to see ctx.Done()")
+	sess, _ := hs.store.Get(c.Value)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		hs.srv.mu.Lock()
+		n := hs.srv.replies[sess.ID]
+		hs.srv.mu.Unlock()
+		if n == maxRepliesPerLogin-1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running replies %d, want %d", n, maxRepliesPerLogin-1)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi", ctxN(51))
+	next.Body.Close()
+	if next.StatusCode != 200 {
+		t.Fatalf("after one finished %d, want 200", next.StatusCode)
 	}
 }
 
@@ -1472,14 +1532,14 @@ func TestChat_CancelFreesSlot(t *testing.T) {
 	defer ts.Close()
 	c := hs.login(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	first := liveChat(t, ctx, ts.URL, hs, c, "block")
+	first := liveChat(t, ctx, ts.URL, hs, c, "block", testCtxID)
 	waitFor(t, hs.ch.started, "first Send")
 	cancel()
 	first.Body.Close()
 	waitFor(t, hs.ch.ctxDone, "Send to see ctx.Done()")
 	hs.waitIdle(t)
 
-	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi")
+	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi", testCtxID)
 	next.Body.Close()
 	if next.StatusCode != 200 {
 		t.Fatalf("after cancel %d, want 200", next.StatusCode)

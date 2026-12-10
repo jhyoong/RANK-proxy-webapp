@@ -809,7 +809,7 @@
     addError({
       403: 'Page expired: reload the page and try again.',
       413: 'Message too long',
-      429: 'A reply is already running in another tab'
+      429: 'A reply is already running in this conversation'
     }[code] || 'Something went wrong sending your message. Try again, or contact your platform team.');
   }
 

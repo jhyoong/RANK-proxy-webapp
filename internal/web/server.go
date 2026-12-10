@@ -82,7 +82,8 @@ type server struct {
 	ui      *config.LiveUI // the hot-reloaded ui section; read once per request
 
 	mu       sync.Mutex
-	active   map[string]bool // session IDs with a running chat reply
+	replies  map[string]int  // session ID -> running chat replies (entry removed at 0)
+	running  map[string]bool // sessID+"/"+contextID of conversations with a running reply
 	deciding map[string]bool // site+"/"+cluster+"/"+taskID of decisions being sent
 }
 
@@ -94,7 +95,7 @@ func New(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h 
 
 func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (*server, http.Handler, error) {
 	s := &server{cfg: cfg, ui: ui, authn: a, cl: c, ch: ch, hist: h, now: time.Now, store: store, version: version, log: log,
-		pages: map[string]*template.Template{}, active: map[string]bool{}, deciding: map[string]bool{}}
+		pages: map[string]*template.Template{}, replies: map[string]int{}, running: map[string]bool{}, deciding: map[string]bool{}}
 	for _, p := range cfg.Login.TrustedProxies {
 		pf, err := netip.ParsePrefix(p)
 		if err != nil {
