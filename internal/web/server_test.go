@@ -726,6 +726,10 @@ func TestHome_Filter(t *testing.T) {
 	if !strings.Contains(body, `value="prod"`) {
 		t.Fatal("filter input lost value")
 	}
+	// home.js swaps #results from a background fetch of this page.
+	if !strings.Contains(body, `<div id="results">`) || !strings.Contains(body, `<script src="/static/home.js" defer>`) {
+		t.Fatal("live-filter hooks missing")
+	}
 }
 
 func TestHome_EscapesClusterName(t *testing.T) {
