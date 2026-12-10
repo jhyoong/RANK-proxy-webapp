@@ -454,25 +454,10 @@ func TestHome_EmptyQuery(t *testing.T) {
 	}
 }
 
-func TestHome_UpdatedAgo(t *testing.T) {
+func TestHome_NoUpdatedLabel(t *testing.T) {
 	hs := newHarness(t, true)
-	c := hs.login(t)
-	hs.do("GET", "/home", nil, c)
-	*hs.clock = hs.clock.Add(90 * time.Second)
-	if body := hs.do("GET", "/home", nil, c).Body.String(); !strings.Contains(body, "Updated 1 min ago") {
-		t.Fatal("updated text missing")
-	}
-}
-
-func TestAgo(t *testing.T) {
-	for _, c := range []struct {
-		d    time.Duration
-		want string
-	}{{-time.Second, "just now"}, {30 * time.Second, "just now"}, {time.Minute, "1 min ago"}, {119 * time.Second, "1 min ago"},
-		{5 * time.Minute, "5 min ago"}, {59 * time.Minute, "59 min ago"}, {time.Hour, "1 h ago"}, {3*time.Hour + 20*time.Minute, "3 h ago"}} {
-		if got := ago(c.d); got != c.want {
-			t.Errorf("ago(%v) = %q, want %q", c.d, got, c.want)
-		}
+	if body := hs.do("GET", "/home", nil, hs.login(t)).Body.String(); strings.Contains(body, "Updated ") {
+		t.Fatal(`"Updated ..." label still shown`)
 	}
 }
 
