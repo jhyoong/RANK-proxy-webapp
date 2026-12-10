@@ -1603,7 +1603,7 @@ func TestCluster_ReadyHasChatPanel(t *testing.T) {
 		body := hs.do("GET", "/clusters/site-1/c-abc12", nil, c).Body.String()
 		for _, want := range []string{`id="chat"`, `data-chat-url="/clusters/site-1/c-abc12/chat"`, `id="log"`, `<textarea id="msg" maxlength="8192"`,
 			`id="send"`, `id="stop"`, `id="count"`, `<a class="btn btn-new" href="/clusters/site-1/c-abc12">`, `New conversation</a>`, `class="starter"`, `data-cluster-name="prod-east"`,
-			`data-max-duration-ms="1800000"`, `<script src="/static/markdown.js" defer></script>`, `<script src="/static/chat.js" defer></script>`} {
+			`data-max-duration-ms="1800000"`, `<script src="/static/markdown.js" defer></script>`, `<script src="/static/convstatus.js" defer></script>`, `<script src="/static/chat.js" defer></script>`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("page missing %q", want)
 			}
@@ -1624,6 +1624,9 @@ func TestCluster_ReadyHasChatPanel(t *testing.T) {
 		}
 		if strings.Index(body, "markdown.js") > strings.Index(body, "chat.js") {
 			t.Fatal("markdown.js must load before chat.js")
+		}
+		if strings.Index(body, "convstatus.js") > strings.Index(body, "chat.js") {
+			t.Fatal("convstatus.js must load before chat.js")
 		}
 	}
 	if ids[0] == ids[1] {

@@ -703,7 +703,13 @@
     composer('disabled');
   }
 
+  // expired shows the expired-session notice once, whichever request saw
+  // the 401 first, and ends status polling.
   function expired() {
+    if (sessionGone) return;
+    sessionGone = true;
+    clearTimeout(statusTimer);
+    statusTimer = 0;
     var n = addNotice('Your session has expired. ', 'error');
     // Back to this conversation after signing in (the server checks next=).
     n.appendChild(link('/?next=' + encodeURIComponent(location.pathname + location.search), 'Sign in again'));
@@ -754,9 +760,13 @@
         open = last = null;
         setAgentText(agentBubble(), d.text);
         break;
+      case 'state':
+        noteOpen(wireState(d.state));
+        break;
       case 'pause':
         open = last = null;
         addPause(d);
+        noteOpen('input-required');
         break;
       case 'error':
         errored = true;
@@ -767,6 +777,7 @@
         break;
       case 'done':
         gotDone = true;
+        noteOpen(wireState(d.state));
         break;
     }
   }
@@ -838,6 +849,7 @@
     var chars = Array.from(text);
     var a = link(pageQuery(contextId), '');
     a.setAttribute('aria-current', 'page');
+    a.setAttribute('data-id', contextId);
     a.appendChild(el('span', 'title', chars.length > 20 ? chars.slice(0, 20).join('') + '...' : text));
     a.appendChild(el('span', 'when', 'now'));
     var cur = convs.querySelectorAll('a[aria-current]');
@@ -851,6 +863,7 @@
       convs.insertBefore(li, first);
       convs.insertBefore(el('li', 'group', 'Today'), li);
     }
+    paintRows();
   }
 
   // syncFeedbackLinks points the footer and user-menu feedback links, and
@@ -912,6 +925,11 @@
   async function run(body, restore) {
     open = last = null;
     errored = gotDone = started = mayRun = false;
+    // Sending a message lifts the status poll's back-off.
+    if (statusFails >= STATUS_TRIES) {
+      statusFails = 0;
+      checkStatus(false);
+    }
     ctrl = new AbortController();
     var signal = ctrl.signal;
     var follow = false;  // kagent may still be running the turn
@@ -1224,6 +1242,7 @@
       unconfirmed = false;
       adopt(pending);
     }
+    noteOpen(tr.running ? 'working' : tr.pending ? 'input-required' : 'completed');
     // An unchanged poll is not redrawn: no re-announcement, no scroll jump.
     if (body !== lastBody) {
       lastBody = body;
@@ -1261,7 +1280,7 @@
     var names = ['Today', 'Yesterday', 'Last 7 days', 'Older'];
     var groups = [[], [], [], []];
     var items = convs.querySelectorAll('li > a[data-updated]');
-    if (!items.length) return;
+    if (!items.length) return paintRows();
     for (var i = 0; i < items.length; i++) {
       var a = items[i], t = new Date(a.dataset.updated), g = 3;
       if (a.dataset.updated && !isNaN(t)) {
@@ -1280,7 +1299,205 @@
       convs.appendChild(el('li', 'group', names[g]));
       lis.forEach(function (li) { convs.appendChild(li); });
     });
+    paintRows();
   }
+
+  // ---------- Conversation status ----------
+
+  // The sidebar marks conversations that are running, waiting on the user,
+  // or finished or failed since they were last opened. ConvStatus
+  // (convstatus.js) holds the rules; this section feeds it and draws the
+  // result. The watch list lives in sessionStorage, per cluster and agent, so
+  // it survives navigating between conversations.
+  var CS = window.ConvStatus || null;
+  var SLOW_MS = 30000;      // how often input-required conversations are re-checked
+  var STATUS_TRIES = 3;     // failed status requests in a row before backing off
+  var statusKey = 'cs:' + chatUrl + '?' + (ds.agentQuery || '');
+  var maxDurationMs = parseInt(ds.maxDurationMs, 10) || 1800000;
+  var statusStore = null;
+  try { statusStore = window.sessionStorage; } catch (e) { /* storage disabled */ }
+  if (!statusStore) statusStore = { getItem: function () { return null; }, setItem: function () {} };
+  var watch = CS ? CS.load(statusStore, statusKey) : { sweptAt: 0, ids: {} };
+  var statusTimer = 0, statusBusy = false, statusFails = 0, slowAt = 0;
+  var sessionGone = false;  // a 401 was seen: no more status requests
+  var waitBox = document.getElementById('waiting'), waitKey = '';
+  if (CS && contextId && transcriptUrl) {
+    watch = CS.opened(watch, contextId);
+    CS.save(statusStore, statusKey, watch);
+  }
+
+  var MARKER_TEXT = {
+    working: 'kagent is working',
+    needs: 'Needs your answer',
+    done: 'Finished, not read yet',
+    failed: 'Failed, not read yet'
+  };
+  var TICK = 'm4.5 10.5 3.5 3.5 7.5-8', BANG = 'M10 5v6M10 14.5v.01';
+
+  // wireState maps an A2A task state to the status endpoint's words, or ''.
+  function wireState(s) {
+    if (s === 'submitted' || s === 'working') return 'working';
+    if (s === 'input-required') return 'input-required';
+    if (s === 'completed') return 'completed';
+    if (s === 'failed' || s === 'rejected' || s === 'canceled') return 'failed';
+    return '';
+  }
+
+  // noteOpen records the open conversation's own state (from its stream or
+  // transcript), so a reply still running when the user leaves stays watched.
+  // The open conversation never keeps a "finished" or "failed" marker.
+  function noteOpen(wire) {
+    if (!CS || !wire || !contextId) return;
+    var res = {};
+    res[contextId] = wire;
+    watch = CS.opened(CS.apply(watch, res, Date.now(), maxDurationMs), contextId);
+    CS.save(statusStore, statusKey, watch);
+    paintRows();
+  }
+
+  function rowLinks() { return convs ? convs.querySelectorAll('a[data-id]') : []; }
+
+  function rowIds() {
+    var as = rowLinks(), ids = [];
+    for (var i = 0; i < as.length; i++) ids.push(as[i].getAttribute('data-id'));
+    return ids;
+  }
+
+  function markerNode(m) {
+    if (m === 'working') return el('span', 'spinner');
+    if (m === 'needs') return el('span', 'st-needs');
+    return icon(m === 'done' ? TICK : BANG);
+  }
+
+  // paintRows sets each sidebar row's marker from the watch list. A row
+  // whose marker hasn't changed is left alone, so spinners keep turning.
+  function paintRows() {
+    var as = rowLinks();
+    for (var i = 0; i < as.length; i++) {
+      var a = as[i], m = CS ? CS.marker(watch, a.getAttribute('data-id')) : '';
+      if ((a.getAttribute('data-state') || '') === m) continue;
+      var st = a.querySelector('.st'), sr = a.querySelector('.sr-only');
+      if (!m) {
+        a.removeAttribute('data-state');
+        if (st) st.remove();
+        if (sr) sr.remove();
+        continue;
+      }
+      if (!st) {
+        st = el('span', 'st');
+        st.setAttribute('aria-hidden', 'true');
+        a.appendChild(st);
+      }
+      if (!sr) sr = a.appendChild(el('span', 'sr-only'));
+      st.replaceChildren(markerNode(m));
+      // The leading space keeps the hidden text apart from the title in
+      // the link's accessible name.
+      sr.textContent = ' ' + MARKER_TEXT[m];
+      a.setAttribute('data-state', m);
+    }
+    paintWaiting();
+  }
+
+  // paintWaiting shows which other conversation is waiting for the user's
+  // answer: the first by sidebar order, and how many more. It is rebuilt
+  // only when that changes, so the status region isn't re-announced.
+  function paintWaiting() {
+    if (!waitBox) return;
+    var ids = CS ? CS.waiting(watch, rowIds(), contextId) : [];
+    var first = null, as = rowLinks();
+    for (var i = 0; ids.length && i < as.length; i++) {
+      if (as[i].getAttribute('data-id') === ids[0]) first = as[i];
+    }
+    var title = '';
+    if (first) title = (first.querySelector('.title') || first).textContent;
+    var key = ids.length ? ids.length + '\n' + ids[0] + '\n' + title : '';
+    if (key === waitKey) return;
+    waitKey = key;
+    waitBox.replaceChildren();
+    if (!ids.length) {
+      waitBox.hidden = true;
+      return;
+    }
+    var dot = el('span', 'dot');
+    dot.setAttribute('aria-hidden', 'true');
+    var text = el('span');
+    text.appendChild(el('b', '', title));
+    text.appendChild(document.createTextNode(ids.length > 1
+      ? ' and ' + (ids.length - 1) + ' more are waiting for your answer.'
+      : ' is waiting for your answer.'));
+    waitBox.appendChild(dot);
+    waitBox.appendChild(text);
+    waitBox.appendChild(link(pageQuery(ids[0]), 'Open'));
+    waitBox.hidden = false;
+  }
+
+  // checkStatus asks the server about the conversations ConvStatus picks
+  // (initial: the first check on page load), then schedules the next check.
+  async function checkStatus(initial) {
+    if (!CS || sessionGone || statusBusy) return;
+    clearTimeout(statusTimer);
+    statusTimer = 0;
+    var now = Date.now();
+    var slowDue = now - slowAt >= SLOW_MS;
+    var ask = CS.toAsk(watch, rowIds(), contextId, now, { initial: !!initial, slowDue: slowDue });
+    if (!ask.ids.length) return scheduleStatus();
+    if (initial || slowDue) slowAt = now;
+    var url = withAgent(chatUrl.replace(/\/chat$/, '/status')) + (agentQuery ? '&' : '?') + 'ids=' + ask.ids.join(',');
+    var resp = null, res = null;
+    statusBusy = true;
+    try {
+      resp = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (resp.status === 200) res = await resp.json();
+    } catch (e) { /* counted below */ }
+    statusBusy = false;
+    if (sessionGone) return;
+    if (resp && resp.status === 401) return expired();
+    if (!res || typeof res !== 'object' || Array.isArray(res)) {
+      statusFails++;
+      return scheduleStatus();
+    }
+    statusFails = 0;
+    var t = Date.now();
+    watch = CS.apply(watch, res, t, maxDurationMs);
+    if (ask.sweep) watch.sweptAt = t;
+    CS.save(statusStore, statusKey, watch);
+    paintRows();
+    scheduleStatus();
+  }
+
+  // scheduleStatus sets the one status timer: every POLL_MS while another
+  // conversation is working, every SLOW_MS while one only waits on the
+  // user, none otherwise, while hidden, or after STATUS_TRIES failures.
+  function scheduleStatus() {
+    clearTimeout(statusTimer);
+    statusTimer = 0;
+    if (!CS || sessionGone || statusFails >= STATUS_TRIES || document.hidden) return;
+    var working = false, needs = false;
+    Object.keys(watch.ids).forEach(function (id) {
+      if (id === contextId) return;  // the open one follows its own stream
+      var s = watch.ids[id].state;
+      if (s === 'working') working = true;
+      else if (s === 'input-required') needs = true;
+    });
+    var delay;
+    if (working) delay = POLL_MS;
+    else if (needs) delay = Math.max(POLL_MS, slowAt + SLOW_MS - Date.now());
+    else return;
+    statusTimer = setTimeout(function () {
+      statusTimer = 0;
+      checkStatus(false);
+    }, delay);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      clearTimeout(statusTimer);
+      statusTimer = 0;
+      return;
+    }
+    statusFails = 0;
+    checkStatus(false);
+  });
 
   // ---------- Wiring ----------
 
@@ -1303,6 +1520,7 @@
   });
 
   groupConvs();
+  checkStatus(true);
   updateCount();
   if (transcriptUrl) {
     composer('disabled');
