@@ -115,3 +115,13 @@ test('marker and waiting', () => {
   assert.equal(CS.SWEEP_MS, 300000);
   assert.equal(CS.MAX_IDS, 10);
 });
+
+test('load drops malformed entries; apply/toAsk tolerate result and null results', () => {
+  const raw = '{"sweptAt":0,"ids":{"a":null,"b":{"state":7},"c":{"state":"working","checkedAt":"x"}}}';
+  const w = CS.load({ getItem: () => raw }, 'k');
+  assert.deepEqual(w.ids, { c: { state: 'working', checkedAt: 0 } });
+  assert.doesNotThrow(() => CS.toAsk(w, rows12, null, 5, { initial: true, slowDue: true }));
+  assert.doesNotThrow(() => CS.apply(w, { c: 'completed' }, 5, 1000));
+  assert.deepEqual(CS.apply(w, null, 5, 1000), w);
+  assert.deepEqual(CS.apply(w, undefined, 5, 1000), w);
+});

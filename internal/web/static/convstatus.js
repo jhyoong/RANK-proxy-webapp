@@ -23,7 +23,16 @@
       if (raw === null || raw === undefined) return empty();
       var w = JSON.parse(raw);
       if (!w || typeof w !== 'object' || typeof w.ids !== 'object' || w.ids === null || Array.isArray(w.ids)) return empty();
-      return { sweptAt: typeof w.sweptAt === 'number' ? w.sweptAt : 0, ids: w.ids };
+      var ids = {};
+      Object.keys(w.ids).forEach(function (id) {
+        var e = w.ids[id];
+        if (!e || typeof e !== 'object') return;
+        if (e.state !== 'working' && e.state !== 'input-required' && e.state !== 'done' && e.state !== 'failed') return;
+        var c = { state: e.state, checkedAt: typeof e.checkedAt === 'number' ? e.checkedAt : 0 };
+        if (typeof e.unknownSince === 'number') c.unknownSince = e.unknownSince;
+        ids[id] = c;
+      });
+      return { sweptAt: typeof w.sweptAt === 'number' ? w.sweptAt : 0, ids: ids };
     } catch (e) {
       return empty();
     }
@@ -37,6 +46,7 @@
 
   function apply(watch, results, now, maxDurationMs) {
     var w = copy(watch);
+    results = results || {};
     Object.keys(results).forEach(function (id) {
       var st = results[id];
       var prev = w.ids[id];
