@@ -243,11 +243,15 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cluster disconnected", http.StatusConflict)
 		return
 	}
-	if !s.claim(sess.ID) {
-		http.Error(w, "a reply is already running", http.StatusTooManyRequests)
+	switch s.claim(sess.ID, req.ContextID) {
+	case claimBusy:
+		http.Error(w, "a reply is already running in this conversation", http.StatusTooManyRequests)
+		return
+	case claimTooMany:
+		http.Error(w, "Too many replies are running. Wait for one to finish.", http.StatusTooManyRequests)
 		return
 	}
-	defer s.unclaim(sess.ID)
+	defer s.unclaim(sess.ID, req.ContextID)
 
 	text := req.Text
 	var resume *chat.Resume
@@ -358,28 +362,93 @@ func (s *server) transcript(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxStatusIDs caps how many conversations one status request may ask about.
+const maxStatusIDs = 10
+
+// status returns the state of the conversations in ?ids= (comma-separated
+// UUIDs) of the agent in ?agent= as a JSON object keyed by ID.
+func (s *server) status(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.current(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not_logged_in"})
+		return
+	}
+	row, found := s.listing(r, sess).Find(r.PathValue("site"), r.PathValue("id"))
+	agent, agentOK := s.agentParam(r)
+	if !found || !agentOK {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	seen := make(map[string]bool, len(ids))
+	valid := len(ids) <= maxStatusIDs
+	for _, id := range ids {
+		if !a2a.ValidUUID(id) || seen[id] {
+			valid = false
+			break
+		}
+		seen[id] = true
+	}
+	if !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	st, err := s.hist.Status(r.Context(), sess.Sites, row, agent, ids)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, st)
+	case errors.Is(err, history.ErrExpired):
+		s.expire(sess)
+		s.setCookie(w, "", -1)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "expired"})
+	case errors.Is(err, history.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+	default:
+		s.log.Warn("status failed", "event", "history_failed", "site", row.Site, "cluster", row.ID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed"})
+	}
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// claim marks a session as having a running reply. It reports false if one
-// is already running.
-func (s *server) claim(id string) bool {
+const maxRepliesPerLogin = 5
+
+type claimResult int
+
+const (
+	claimOK claimResult = iota
+	claimBusy
+	claimTooMany
+)
+
+// claim marks a conversation as having a running reply. It refuses if the
+// conversation already has one, or if the login is at its cap.
+func (s *server) claim(sessID, contextID string) claimResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active[id] {
-		return false
+	key := sessID + "/" + contextID
+	if s.running[key] {
+		return claimBusy
 	}
-	s.active[id] = true
-	return true
+	if s.replies[sessID] >= maxRepliesPerLogin {
+		return claimTooMany
+	}
+	s.running[key] = true
+	s.replies[sessID]++
+	return claimOK
 }
 
-func (s *server) unclaim(id string) {
+func (s *server) unclaim(sessID, contextID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.active, id)
+	delete(s.running, sessID+"/"+contextID)
+	if s.replies[sessID]--; s.replies[sessID] <= 0 {
+		delete(s.replies, sessID)
+	}
 }
 
 // claimTask marks a paused task as being decided. It reports false if a

@@ -1,8 +1,8 @@
 // Package web serves the portal UI: login form, cluster list, per-cluster
 // kagent check with a chat panel and conversation history, and logout. The
-// scripts are /static/login.js (rotates the login examples),
-// /static/markdown.js and /static/chat.js, which streams one
-// kagent reply at a time.
+// scripts are /static/login.js (rotates the login examples), /static/home.js
+// (filters the cluster list as you type), /static/markdown.js and
+// /static/chat.js, which streams one kagent reply at a time.
 package web
 
 import (
@@ -11,7 +11,6 @@ import (
 	"crypto/subtle"
 	"embed"
 	"errors"
-	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -63,6 +62,7 @@ type History interface {
 	List(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef) ([]history.Conversation, error)
 	Transcript(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, id string) (history.Transcript, error)
 	Paused(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, contextID, taskID string) (*a2a.Pause, error)
+	Status(ctx context.Context, sites []auth.SiteResult, row clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error)
 }
 
 type server struct {
@@ -83,7 +83,8 @@ type server struct {
 	ui      *config.LiveUI // the hot-reloaded ui section; read once per request
 
 	mu       sync.Mutex
-	active   map[string]bool // session IDs with a running chat reply
+	replies  map[string]int  // session ID -> running chat replies (entry removed at 0)
+	running  map[string]bool // sessID+"/"+contextID of conversations with a running reply
 	deciding map[string]bool // site+"/"+cluster+"/"+taskID of decisions being sent
 }
 
@@ -95,7 +96,7 @@ func New(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h 
 
 func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, h History, store *session.Store, version string, log *slog.Logger) (*server, http.Handler, error) {
 	s := &server{cfg: cfg, ui: ui, authn: a, cl: c, ch: ch, hist: h, now: time.Now, store: store, version: version, log: log,
-		pages: map[string]*template.Template{}, active: map[string]bool{}, deciding: map[string]bool{}}
+		pages: map[string]*template.Template{}, replies: map[string]int{}, running: map[string]bool{}, deciding: map[string]bool{}}
 	for _, p := range cfg.Login.TrustedProxies {
 		pf, err := netip.ParsePrefix(p)
 		if err != nil {
@@ -134,6 +135,7 @@ func build(cfg *config.Config, ui *config.LiveUI, a Authn, c Clusters, ch Chat, 
 	mux.HandleFunc("GET /clusters/{site}/{id}", s.cluster)
 	mux.HandleFunc("POST /clusters/{site}/{id}/chat", s.chat)
 	mux.HandleFunc("GET /clusters/{site}/{id}/conversations/{cid}", s.transcript)
+	mux.HandleFunc("GET /clusters/{site}/{id}/status", s.status)
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /feedback", s.feedbackPage)
 	mux.HandleFunc("POST /feedback", s.feedbackSubmit)
@@ -255,7 +257,6 @@ type pageData struct {
 	Site        string
 	SiteNotices []string
 	Count       int
-	UpdatedAgo  string
 	Row         clusters.Row
 	Check       clusters.CheckResult
 	// Cluster page: the sidebar's conversations, why they are missing
@@ -486,18 +487,6 @@ func siteNotices(sites []auth.SiteResult, l *clusters.Listing) []string {
 	return out
 }
 
-// ago renders an age as "just now", "N min ago" or "N h ago".
-func ago(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%d min ago", int(d/time.Minute))
-	default:
-		return fmt.Sprintf("%d h ago", int(d/time.Hour))
-	}
-}
-
 // initial is the first letter of a username, upper-cased, for the avatar.
 func initial(name string) string {
 	for _, r := range name {
@@ -572,7 +561,7 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 		rows = in
 	}
 	s.render(w, r, http.StatusOK, "home", pageData{Session: sess, Listing: l, Rows: rows, Groups: groupBySite(rows), Query: q, Sites: chips, Site: site,
-		SiteNotices: siteNotices(sess.Sites, l), Count: len(rows), UpdatedAgo: ago(s.now().Sub(l.Fetched))})
+		SiteNotices: siteNotices(sess.Sites, l), Count: len(rows)})
 }
 
 func (s *server) refresh(w http.ResponseWriter, r *http.Request) {

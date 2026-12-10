@@ -157,7 +157,9 @@ type stubHistory struct {
 	trErr     error
 	paused    *a2a.Pause
 	pausedErr error
-	calls     []string // "list", "transcript:<id>" or "paused:<task>"
+	status    map[string]string
+	statusErr error
+	calls     []string // "list", "transcript:<id>", "paused:<task>" or "status:<id>,<id>"
 	agents    []string // the agent of each call, as ns/name
 }
 
@@ -183,6 +185,14 @@ func (s *stubHistory) Paused(_ context.Context, _ []auth.SiteResult, _ clusters.
 	s.calls = append(s.calls, "paused:"+taskID)
 	s.agents = append(s.agents, agent.String())
 	return s.paused, s.pausedErr
+}
+
+func (s *stubHistory) Status(_ context.Context, _ []auth.SiteResult, _ clusters.Row, agent config.AgentRef, ids []string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, "status:"+strings.Join(ids, ","))
+	s.agents = append(s.agents, agent.String())
+	return s.status, s.statusErr
 }
 
 func (s *stubHistory) callCount() int {
@@ -454,25 +464,10 @@ func TestHome_EmptyQuery(t *testing.T) {
 	}
 }
 
-func TestHome_UpdatedAgo(t *testing.T) {
+func TestHome_NoUpdatedLabel(t *testing.T) {
 	hs := newHarness(t, true)
-	c := hs.login(t)
-	hs.do("GET", "/home", nil, c)
-	*hs.clock = hs.clock.Add(90 * time.Second)
-	if body := hs.do("GET", "/home", nil, c).Body.String(); !strings.Contains(body, "Updated 1 min ago") {
-		t.Fatal("updated text missing")
-	}
-}
-
-func TestAgo(t *testing.T) {
-	for _, c := range []struct {
-		d    time.Duration
-		want string
-	}{{-time.Second, "just now"}, {30 * time.Second, "just now"}, {time.Minute, "1 min ago"}, {119 * time.Second, "1 min ago"},
-		{5 * time.Minute, "5 min ago"}, {59 * time.Minute, "59 min ago"}, {time.Hour, "1 h ago"}, {3*time.Hour + 20*time.Minute, "3 h ago"}} {
-		if got := ago(c.d); got != c.want {
-			t.Errorf("ago(%v) = %q, want %q", c.d, got, c.want)
-		}
+	if body := hs.do("GET", "/home", nil, hs.login(t)).Body.String(); strings.Contains(body, "Updated ") {
+		t.Fatal(`"Updated ..." label still shown`)
 	}
 }
 
@@ -593,7 +588,7 @@ func TestChat_LongReplyNotCutByReadDeadline(t *testing.T) {
 	c := hs.login(t)
 	ts := httptest.NewServer(hs.h)
 	defer ts.Close()
-	resp := liveChat(t, context.Background(), ts.URL, hs, c, "slow")
+	resp := liveChat(t, context.Background(), ts.URL, hs, c, "slow", testCtxID)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(b), "event: done\n") {
@@ -726,6 +721,10 @@ func TestHome_Filter(t *testing.T) {
 	if !strings.Contains(body, `value="prod"`) {
 		t.Fatal("filter input lost value")
 	}
+	// home.js swaps #results from a background fetch of this page.
+	if !strings.Contains(body, `<div id="results">`) || !strings.Contains(body, `<script src="/static/home.js" defer>`) {
+		t.Fatal("live-filter hooks missing")
+	}
 }
 
 func TestHome_EscapesClusterName(t *testing.T) {
@@ -745,13 +744,14 @@ func TestCluster_Ready(t *testing.T) {
 	hs := newHarness(t, true)
 	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeReady, Message: "kagent is ready",
 		Card: &rancher.Card{Name: "k8s-agent", Description: "does things", Version: "1.2.3"}}
+	hs.hist.convs = []history.Conversation{{ID: convA, Title: "Pods ready"}}
 	c := hs.login(t)
 	rr := hs.do("GET", "/clusters/site-1/c-abc12", nil, c)
 	body := rr.Body.String()
 	if rr.Code != 200 {
 		t.Fatalf("status %d", rr.Code)
 	}
-	for _, want := range []string{"prod-east", `id="chat"`, `href="/home"`, "Ask kagent about prod-east"} {
+	for _, want := range []string{"prod-east", `id="chat"`, `href="/home"`, "Ask kagent about prod-east", `data-id="` + convA + `"`, `id="waiting"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("cluster page missing %q", want)
 		}
@@ -1405,9 +1405,9 @@ func TestChat_Rejects(t *testing.T) {
 }
 
 // liveChat posts to a real server so the response streams.
-func liveChat(t *testing.T, ctx context.Context, base string, hs harness, c *http.Cookie, text string) *http.Response {
+func liveChat(t *testing.T, ctx context.Context, base string, hs harness, c *http.Cookie, text, contextID string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/clusters/site-1/c-abc12/chat", strings.NewReader(chatBody(text, testCtxID)))
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"/clusters/site-1/c-abc12/chat", strings.NewReader(chatBody(text, contextID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1435,7 +1435,7 @@ func (hs harness) waitIdle(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		hs.srv.mu.Lock()
-		n := len(hs.srv.active)
+		n := len(hs.srv.replies)
 		hs.srv.mu.Unlock()
 		if n == 0 {
 			return
@@ -1447,33 +1447,93 @@ func (hs harness) waitIdle(t *testing.T) {
 	}
 }
 
-func TestChat_OneReplyPerSession(t *testing.T) {
+// ctxN returns a valid context ID distinct for each n in 0..99.
+func ctxN(n int) string {
+	return fmt.Sprintf("123e4567-e89b-42d3-a456-4266141740%02d", n)
+}
+
+func TestChat_OneReplyPerConversation(t *testing.T) {
 	hs := newHarness(t, true)
 	ts := httptest.NewServer(hs.h)
 	defer ts.Close()
 	c1, c2 := hs.login(t), hs.login(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	first := liveChat(t, ctx, ts.URL, hs, c1, "block")
+	x, y := ctxN(1), ctxN(2)
+	first := liveChat(t, ctx, ts.URL, hs, c1, "block", x)
 	defer first.Body.Close()
 	if first.StatusCode != 200 {
 		t.Fatalf("first %d", first.StatusCode)
 	}
 	waitFor(t, hs.ch.started, "first Send")
 
-	second := liveChat(t, context.Background(), ts.URL, hs, c1, "hi")
-	second.Body.Close()
-	if second.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("second %d, want 429", second.StatusCode)
+	same := liveChat(t, context.Background(), ts.URL, hs, c1, "hi", x)
+	b, _ := io.ReadAll(same.Body)
+	same.Body.Close()
+	if same.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "already running in this conversation") {
+		t.Fatalf("same conversation %d %q, want 429", same.StatusCode, b)
 	}
-	other := liveChat(t, context.Background(), ts.URL, hs, c2, "hi")
-	b, _ := io.ReadAll(other.Body)
+	diff := liveChat(t, context.Background(), ts.URL, hs, c1, "hi", y)
+	b, _ = io.ReadAll(diff.Body)
+	diff.Body.Close()
+	if diff.StatusCode != 200 || !strings.Contains(string(b), "event: done") {
+		t.Fatalf("other conversation %d %q", diff.StatusCode, b)
+	}
+	other := liveChat(t, context.Background(), ts.URL, hs, c2, "hi", x)
+	b, _ = io.ReadAll(other.Body)
 	other.Body.Close()
 	if other.StatusCode != 200 || !strings.Contains(string(b), "event: done") {
 		t.Fatalf("other session %d %q", other.StatusCode, b)
 	}
-	if n := hs.ch.count(); n != 2 {
-		t.Fatalf("Send calls %d, want 2", n)
+	if n := hs.ch.count(); n != 3 {
+		t.Fatalf("Send calls %d, want 3", n)
+	}
+}
+
+func TestChat_ReplyCapPerLogin(t *testing.T) {
+	hs := newHarness(t, true)
+	ts := httptest.NewServer(hs.h)
+	defer ts.Close()
+	c := hs.login(t)
+	cancels := make([]context.CancelFunc, maxRepliesPerLogin)
+	for i := range cancels {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cancels[i] = cancel
+		resp := liveChat(t, ctx, ts.URL, hs, c, "block", ctxN(i))
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("reply %d: %d", i, resp.StatusCode)
+		}
+		waitFor(t, hs.ch.started, "Send")
+	}
+	extra := liveChat(t, context.Background(), ts.URL, hs, c, "hi", ctxN(50))
+	b, _ := io.ReadAll(extra.Body)
+	extra.Body.Close()
+	if extra.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "Too many replies are running") {
+		t.Fatalf("over cap %d %q, want 429", extra.StatusCode, b)
+	}
+
+	cancels[0]()
+	waitFor(t, hs.ch.ctxDone, "Send to see ctx.Done()")
+	sess, _ := hs.store.Get(c.Value)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		hs.srv.mu.Lock()
+		n := hs.srv.replies[sess.ID]
+		hs.srv.mu.Unlock()
+		if n == maxRepliesPerLogin-1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running replies %d, want %d", n, maxRepliesPerLogin-1)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi", ctxN(51))
+	next.Body.Close()
+	if next.StatusCode != 200 {
+		t.Fatalf("after one finished %d, want 200", next.StatusCode)
 	}
 }
 
@@ -1483,14 +1543,14 @@ func TestChat_CancelFreesSlot(t *testing.T) {
 	defer ts.Close()
 	c := hs.login(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	first := liveChat(t, ctx, ts.URL, hs, c, "block")
+	first := liveChat(t, ctx, ts.URL, hs, c, "block", testCtxID)
 	waitFor(t, hs.ch.started, "first Send")
 	cancel()
 	first.Body.Close()
 	waitFor(t, hs.ch.ctxDone, "Send to see ctx.Done()")
 	hs.waitIdle(t)
 
-	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi")
+	next := liveChat(t, context.Background(), ts.URL, hs, c, "hi", testCtxID)
 	next.Body.Close()
 	if next.StatusCode != 200 {
 		t.Fatalf("after cancel %d, want 200", next.StatusCode)
@@ -1543,7 +1603,7 @@ func TestCluster_ReadyHasChatPanel(t *testing.T) {
 		body := hs.do("GET", "/clusters/site-1/c-abc12", nil, c).Body.String()
 		for _, want := range []string{`id="chat"`, `data-chat-url="/clusters/site-1/c-abc12/chat"`, `id="log"`, `<textarea id="msg" maxlength="8192"`,
 			`id="send"`, `id="stop"`, `id="count"`, `<a class="btn btn-new" href="/clusters/site-1/c-abc12">`, `New conversation</a>`, `class="starter"`, `data-cluster-name="prod-east"`,
-			`data-max-duration-ms="1800000"`, `<script src="/static/markdown.js" defer></script>`, `<script src="/static/chat.js" defer></script>`} {
+			`data-max-duration-ms="1800000"`, `<script src="/static/markdown.js" defer></script>`, `<script src="/static/convstatus.js" defer></script>`, `<script src="/static/chat.js" defer></script>`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("page missing %q", want)
 			}
@@ -1564,6 +1624,9 @@ func TestCluster_ReadyHasChatPanel(t *testing.T) {
 		}
 		if strings.Index(body, "markdown.js") > strings.Index(body, "chat.js") {
 			t.Fatal("markdown.js must load before chat.js")
+		}
+		if strings.Index(body, "convstatus.js") > strings.Index(body, "chat.js") {
+			t.Fatal("convstatus.js must load before chat.js")
 		}
 	}
 	if ids[0] == ids[1] {
@@ -2218,8 +2281,8 @@ func TestCluster_ReadyRendersSidebar(t *testing.T) {
 
 	body := hs.do("GET", "/clusters/site-1/c-abc12?c="+convB, nil, c).Body.String()
 	for _, want := range []string{`<ul id="convs">`, "Everyone who can use kagent on this cluster sees these conversations.",
-		`<a href="?c=` + convA + `" data-updated="2026-11-20T10:30:00Z">Pods &lt;not&gt; ready</a>`,
-		`<a href="?c=` + convB + `" data-updated="" aria-current="page">Ingress 502</a>`,
+		`<a href="?c=` + convA + `" data-updated="2026-11-20T10:30:00Z" data-id="` + convA + `">Pods &lt;not&gt; ready</a>`,
+		`<a href="?c=` + convB + `" data-updated="" data-id="` + convB + `" aria-current="page">Ingress 502</a>`,
 		`data-transcript-url="/clusters/site-1/c-abc12/conversations/` + convB + `"`,
 		`data-context-id="` + convB + `"`, `id="sidebar-toggle"`, `<li aria-current="page">prod-east</li>`} {
 		if !strings.Contains(body, want) {
@@ -2363,6 +2426,87 @@ func TestTranscript_Rejects(t *testing.T) {
 		rr := hs.do("GET", tc.path, nil, tc.cookie)
 		if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("%s: status %d content-type %q", tc.name, rr.Code, rr.Header().Get("Content-Type"))
+		}
+	}
+	if n := hs.hist.callCount(); n != 0 {
+		t.Fatalf("history called %d times", n)
+	}
+}
+
+func TestStatus_Endpoint(t *testing.T) {
+	path := "/clusters/site-1/c-abc12/status?ids=" + convA + "," + convB
+	for _, tc := range []struct {
+		name  string
+		err   error
+		want  int
+		body  string
+		ended bool
+	}{
+		{"ok", nil, 200, `"` + convA + `":"working"`, false},
+		{"forbidden", history.ErrForbidden, 403, `{"error":"forbidden"}`, false},
+		{"expired", history.ErrExpired, 401, `{"error":"expired"}`, true},
+		{"other", fmt.Errorf("boom"), 502, `{"error":"failed"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hs := newHarness(t, true)
+			hs.hist.status = map[string]string{convA: "working", convB: "completed"}
+			hs.hist.statusErr = tc.err
+			c := hs.login(t)
+			rr := hs.do("GET", path, nil, c)
+			if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
+				t.Fatalf("status %d content-type %q", rr.Code, rr.Header().Get("Content-Type"))
+			}
+			if !strings.Contains(rr.Body.String(), tc.body) || strings.Contains(rr.Body.String(), "boom") {
+				t.Fatalf("body %q", rr.Body.String())
+			}
+			if _, ok := hs.store.Get(c.Value); ok == tc.ended {
+				t.Fatalf("session present %v", ok)
+			}
+			if tc.ended {
+				hs.waitLogout(t, 1)
+			}
+			hs.hist.mu.Lock()
+			calls := slices.Clone(hs.hist.calls)
+			hs.hist.mu.Unlock()
+			if !reflect.DeepEqual(calls, []string{"status:" + convA + "," + convB}) {
+				t.Fatalf("history calls %v", calls)
+			}
+			if hs.cl.checkCalls != 0 {
+				t.Fatalf("check calls %d", hs.cl.checkCalls)
+			}
+		})
+	}
+}
+
+func TestStatus_Rejects(t *testing.T) {
+	hs := newHarness(t, true)
+	c := hs.login(t)
+	base := "/clusters/site-1/c-abc12/status"
+	var eleven []string
+	for i := 0; i < 11; i++ {
+		eleven = append(eleven, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	for _, tc := range []struct {
+		name, path string
+		cookie     *http.Cookie
+		want       int
+	}{
+		{"no session", base + "?ids=" + convA, nil, 401},
+		{"ids missing", base, c, 400},
+		{"ids empty", base + "?ids=", c, 400},
+		{"non-uuid", base + "?ids=not-a-uuid", c, 400},
+		{"too many", base + "?ids=" + strings.Join(eleven, ","), c, 400},
+		{"duplicate", base + "?ids=" + convA + "," + convA, c, 400},
+		{"trailing comma", base + "?ids=" + convA + ",", c, 400},
+		{"unknown cluster", "/clusters/site-1/c-nope/status?ids=" + convA, c, 404},
+		{"bad agent", base + "?agent=../x&ids=" + convA, c, 404},
+	} {
+		rr := hs.do("GET", tc.path, nil, tc.cookie)
+		if rr.Code != tc.want || !strings.HasPrefix(rr.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("%s: status %d content-type %q", tc.name, rr.Code, rr.Header().Get("Content-Type"))
+		}
+		if tc.want == 400 && !strings.Contains(rr.Body.String(), `{"error":"bad_request"}`) {
+			t.Fatalf("%s: body %q", tc.name, rr.Body.String())
 		}
 	}
 	if n := hs.hist.callCount(); n != 0 {
