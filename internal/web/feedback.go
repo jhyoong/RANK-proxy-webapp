@@ -101,7 +101,7 @@ func (s *server) feedbackPage(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, ok := s.current(r)
 	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.toLogin(w, r)
 		return
 	}
 	q := r.URL.Query()

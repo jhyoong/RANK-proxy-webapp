@@ -260,7 +260,7 @@ func TestLogin_SuccessSetsCookie(t *testing.T) {
 		t.Fatalf("status %d location %q", rr.Code, rr.Header().Get("Location"))
 	}
 	sc := rr.Header().Get("Set-Cookie")
-	for _, want := range []string{"portal_session=", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"} {
+	for _, want := range []string{"portal_session=", "HttpOnly", "Secure", "SameSite=Lax", "Path=/"} {
 		if !strings.Contains(sc, want) {
 			t.Fatalf("Set-Cookie %q missing %q", sc, want)
 		}
@@ -800,7 +800,7 @@ func TestCluster_UnknownIDNoRancherCall(t *testing.T) {
 func TestCluster_NoSessionRedirects(t *testing.T) {
 	hs := newHarness(t, true)
 	rr := hs.do("GET", "/clusters/site-1/c-abc12", nil, nil)
-	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/" {
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/?next=%2Fclusters%2Fsite-1%2Fc-abc12" {
 		t.Fatalf("status %d", rr.Code)
 	}
 }
@@ -1802,14 +1802,6 @@ func (hs harness) doHdr(method, path string, form url.Values, cookie *http.Cooki
 
 var coForm = url.Values{"username": {"jdoe"}, "password": {"pw"}}
 
-func TestCookie_SameSiteStrict(t *testing.T) {
-	hs := newHarness(t, false)
-	c := hs.login(t)
-	if c.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("SameSite = %v", c.SameSite)
-	}
-}
-
 func TestCrossOrigin_LoginBlocked(t *testing.T) {
 	hs := newHarness(t, false)
 	rr := hs.doHdr("POST", "/login", coForm, nil, map[string]string{"Sec-Fetch-Site": "cross-site"})
@@ -2138,11 +2130,12 @@ func (hs harness) waitLogout(t *testing.T, n int) {
 	}
 }
 
-// assertExpired checks a 303 to /?expired=1 that clears the cookie, drops
+// assertExpired checks a 303 to /?expired=1 (with the cluster page as
+// next=, so signing in again returns there) that clears the cookie, drops
 // the session and revokes its tokens.
 func (hs harness) assertExpired(t *testing.T, rr *httptest.ResponseRecorder, c *http.Cookie, before int) {
 	t.Helper()
-	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/?expired=1" {
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/?expired=1&next=%2Fclusters%2Fsite-1%2Fc-abc12" {
 		t.Fatalf("status %d location %q", rr.Code, rr.Header().Get("Location"))
 	}
 	cleared := false

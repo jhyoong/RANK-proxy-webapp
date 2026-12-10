@@ -6,6 +6,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -228,6 +229,7 @@ type pageData struct {
 	Expired  bool      // the login page shows the session-expired notice
 	Error    string
 	Username string
+	Next     string // login form: the page to return to after signing in
 	Session  *session.Session
 	Logout   []auth.LogoutResult
 	Listing  *clusters.Listing
@@ -303,7 +305,7 @@ func (s *server) current(r *http.Request) (*session.Session, bool) {
 func (s *server) setCookie(w http.ResponseWriter, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode,
 	})
 }
 
@@ -317,12 +319,13 @@ var loginErrors = map[string]string{
 }
 
 func (s *server) index(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	next := safeNext(q.Get("next"))
 	if _, ok := s.current(r); ok {
-		http.Redirect(w, r, "/home", http.StatusSeeOther)
+		http.Redirect(w, r, cmp.Or(next, "/home"), http.StatusSeeOther)
 		return
 	}
-	q := r.URL.Query()
-	s.render(w, r, http.StatusOK, "login", pageData{Error: loginErrors[q.Get("e")], Expired: q.Get("expired") == "1"})
+	s.render(w, r, http.StatusOK, "login", pageData{Error: loginErrors[q.Get("e")], Expired: q.Get("expired") == "1", Next: next})
 }
 
 // failureCode picks the ?e= code for a failed login.
@@ -371,8 +374,9 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(r.PostForm.Get("username"))
 	password := r.PostForm.Get("password")
+	next := safeNext(r.PostForm.Get("next"))
 	if username == "" || password == "" {
-		s.render(w, r, http.StatusBadRequest, "login", pageData{Error: "Enter username and password", Username: username})
+		s.render(w, r, http.StatusBadRequest, "login", pageData{Error: "Enter username and password", Username: username, Next: next})
 		return
 	}
 	// Count the attempt before calling Rancher so parallel requests cannot
@@ -383,12 +387,12 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	key := session.UserKey(username)
 	if !s.ipLim.Reserve(ipKey) {
 		s.log.Warn("login rate limited", "event", "login_rate_limited", "username", key, "ip", ip.String(), "scope", "ip")
-		http.Redirect(w, r, "/?e=limited", http.StatusSeeOther)
+		http.Redirect(w, r, loginURL(url.Values{"e": {"limited"}}, next), http.StatusSeeOther)
 		return
 	}
 	if !s.userLim.Reserve(key) {
 		s.log.Warn("login rate limited", "event", "login_rate_limited", "username", key, "ip", ip.String(), "scope", "user")
-		http.Redirect(w, r, "/?e=limited", http.StatusSeeOther)
+		http.Redirect(w, r, loginURL(url.Values{"e": {"limited"}}, next), http.StatusSeeOther)
 		return
 	}
 	// A client that hangs up must not cancel the Rancher call: AD may already
@@ -409,7 +413,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		// POST-redirect-GET: a browser refresh must not re-send the password
 		// (each resubmit would be another AD attempt).
-		http.Redirect(w, r, "/?e="+code, http.StatusSeeOther)
+		http.Redirect(w, r, loginURL(url.Values{"e": {code}}, next), http.StatusSeeOther)
 		return
 	}
 	if old, ok := s.current(r); ok {
@@ -417,7 +421,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := s.store.Create(session.Session{Username: username, Principal: res.PrincipalID, Sites: res.Sites, Warnings: res.Warnings})
 	s.setCookie(w, sess.ID, 0)
-	http.Redirect(w, r, "/home", http.StatusSeeOther)
+	http.Redirect(w, r, cmp.Or(next, "/home"), http.StatusSeeOther)
 }
 
 // listing returns the session's cached cluster list, refetching it when
@@ -509,7 +513,7 @@ func (s *server) rancherURL(site, id string) string {
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.current(r)
 	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.toLogin(w, r)
 		return
 	}
 	l := s.listing(r, sess)
@@ -564,7 +568,7 @@ func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
 func (s *server) cluster(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.current(r)
 	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.toLogin(w, r)
 		return
 	}
 	page := "/clusters/" + url.PathEscape(r.PathValue("site")) + "/" + url.PathEscape(r.PathValue("id"))
@@ -661,7 +665,7 @@ func (s *server) expire(sess *session.Session) {
 func (s *server) expireRedirect(w http.ResponseWriter, r *http.Request, sess *session.Session) {
 	s.expire(sess)
 	s.setCookie(w, "", -1)
-	http.Redirect(w, r, "/?expired=1", http.StatusSeeOther)
+	http.Redirect(w, r, loginURL(url.Values{"expired": {"1"}}, returnTo(r)), http.StatusSeeOther)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

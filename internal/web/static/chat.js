@@ -705,7 +705,8 @@
 
   function expired() {
     var n = addNotice('Your session has expired. ', 'error');
-    n.appendChild(link('/', 'Sign in again'));
+    // Back to this conversation after signing in (the server checks next=).
+    n.appendChild(link('/?next=' + encodeURIComponent(location.pathname + location.search), 'Sign in again'));
     lock();
   }
 

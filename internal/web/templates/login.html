@@ -37,6 +37,7 @@
   </section>
   <form method="post" action="/login" class="login-form">
     <h2>Sign in</h2>
+    {{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}
     <p class="login-sub">Use the username and password you use for Rancher.</p>
     {{if .Expired}}<p class="notice" role="status">Your session has expired. Please sign in again.</p>{{end}}
     {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
