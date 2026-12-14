@@ -6,11 +6,10 @@
 <div class="page-head">
   <div>
     <h1>Choose a cluster</h1>
-    <p class="page-sub">Open a cluster to ask kagent about it. <span class="count">{{.Count}} {{if eq .Count 1}}cluster{{else}}clusters{{end}}</span></p>
+    <p class="page-sub">Open a cluster to ask kagent about it. <span class="count" aria-live="polite">{{.Count}} {{if eq .Count 1}}cluster{{else}}clusters{{end}}</span></p>
   </div>
   {{with .Session}}
   <div class="page-actions">
-    <span>Updated {{$.UpdatedAgo}}</span>
     <form method="post" action="/clusters/refresh">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <button type="submit" class="btn btn-quiet"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5V6h-2.5"/></svg>Refresh</button>
@@ -32,6 +31,7 @@
   </nav>
   {{end}}
 </form>
+<div id="results">
 {{range .Groups}}
 <section class="site" aria-labelledby="site-{{.Site}}">
   <h2 id="site-{{.Site}}">{{.Site}} <span>{{len .Rows}} {{if eq (len .Rows) 1}}cluster{{else}}clusters{{end}}</span></h2>
@@ -48,5 +48,7 @@
 {{else}}
 <p class="empty">{{if .Query}}No clusters match {{printf "\"%s\"" .Query}}{{else}}No clusters available{{end}}</p>
 {{end}}
+</div>
+<script src="/static/home.js" defer></script>
 {{end}}
 {{define "rancher-link"}}{{with rancherURL .Site .ID}}<a class="rancher" href="{{.}}" target="_blank" rel="noopener noreferrer" title="Open in Rancher"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4h5v5M16 4l-7 7M14 12v3.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5H8"/></svg><span class="sr-only">Open in Rancher</span></a>{{end}}{{end}}

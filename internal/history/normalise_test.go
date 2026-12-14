@@ -389,3 +389,40 @@ func TestNormalise_DecidedNoItemParts(t *testing.T) {
 		}
 	}
 }
+
+func TestClassify(t *testing.T) {
+	recentTS := "2026-11-20T11:50:00Z"
+	oldTS := "2026-11-20T11:29:00Z" // 31 min before now
+	paused := `{"id":"p","status":{"state":"input-required","timestamp":"2026-11-20T11:34:22Z","message":{"role":"agent","parts":[` + approvalPart + `]}},"history":[]}`
+	bare := `{"id":"b","status":{"state":"input-required","timestamp":"2026-11-20T11:34:22Z"},"history":[]}`
+	cases := []struct {
+		name  string
+		tasks string
+		want  string
+	}{
+		{"working", docTask("working", recentTS), history.StateWorking},
+		{"submitted", docTask("submitted", recentTS), history.StateWorking},
+		{"stale working", docTask("working", oldTS), history.StateUnknown},
+		{"paused", paused, history.StateInputRequired},
+		{"unparseable pause", bare, history.StateInputRequired},
+		{"completed", docTask("completed", doneTS), history.StateCompleted},
+		{"failed", docTask("failed", doneTS), history.StateFailed},
+		{"rejected", docTask("rejected", doneTS), history.StateFailed},
+		{"canceled", docTask("canceled", doneTS), history.StateFailed},
+		{"empty", ``, history.StateUnknown},
+		{"bad json", `{`, history.StateUnknown},
+		{"last counts", docTask("completed", doneTS) + "," + docTask("working", recentTS), history.StateWorking},
+	}
+	for _, c := range cases {
+		in := "[" + c.tasks + "]"
+		switch c.name {
+		case "empty":
+			in = "[]"
+		case "bad json":
+			in = "not json"
+		}
+		if got := history.Classify([]byte(in), now, maxDur); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}

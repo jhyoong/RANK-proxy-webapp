@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: conversation status in the sidebar</title>
+<link rel="icon" href="../../internal/web/static/favicon.svg" type="image/svg+xml">
+<!-- The real app stylesheet, so the sidebar, spinner and colours match what ships. -->
+<link rel="stylesheet" href="../../internal/web/static/style.css">
+<style>
+/* ---------- Mockup page chrome (not part of the proposal) ---------- */
+body.mock { background: #e9eeec; padding: 32px 24px 80px; }
+.mock-wrap { max-width: 1180px; margin: 0 auto; }
+.mock h1.page { font-size: 1.5rem; margin: 0 0 4px; }
+.mock .intro { max-width: 70ch; color: var(--pewter); margin-bottom: 28px; }
+.mock h2.sec { font-size: 1.1rem; margin: 40px 0 6px; }
+.mock p.sec-note { max-width: 72ch; color: var(--pewter); font-size: .95rem; margin-bottom: 14px; }
+.frame { background: var(--white); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; box-shadow: 0 8px 28px rgba(30,43,47,.08); }
+.frame .topbar { position: static; }
+.frame .chat-layout { height: 560px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+.col-label { font-weight: 700; margin: 0 0 8px; }
+.col-label span { font-weight: 400; color: var(--pewter); font-size: .9rem; }
+.sidebar.solo { border: 1px solid var(--rule); border-radius: 14px; height: auto; }
+.legend { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: center; font-size: .95rem; margin: 0; }
+.legend dt { display: flex; justify-content: center; width: 90px; }
+.legend dd { margin: 0; }
+
+/* ---------- Proposal: per-conversation status ---------- */
+
+/* The row gets a fixed-width status slot before the time, so titles don't jump. */
+#convs li a, .convs li a { align-items: center; }
+.convs { margin: 0; padding: 0; list-style: none; }
+.convs li a { display: flex; gap: 8px; padding: 9px 10px; color: var(--ink); border-radius: var(--r-sm); text-decoration: none; }
+.convs li a:hover { background: var(--rule-soft); }
+.convs li a[aria-current="page"] { font-weight: 600; background: var(--white); box-shadow: inset 3px 0 0 var(--lagoon); }
+.convs .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convs .when { flex: none; font-size: .8rem; font-weight: 400; color: var(--pewter); }
+.convs li.group { margin: 16px 10px 4px; font-size: .8rem; font-weight: 600; color: var(--pewter); }
+.convs li.group:first-child { margin-top: 4px; }
+
+/* Variant A: quiet marker in place of the time */
+.st { flex: none; display: grid; place-items: center; width: 18px; height: 18px; }
+.st .spinner { width: 14px; height: 14px; border-width: 2px; }
+.st-needs { width: 10px; height: 10px; border-radius: 50%; background: var(--caution); box-shadow: 0 0 0 3px var(--caution-tint); }
+.st-done { color: var(--ok); }
+.st-failed { color: var(--danger); }
+.st .icon { width: 16px; height: 16px; stroke-width: 2.2; }
+
+/* A row that needs the user is the loudest thing in the list. */
+.convs li a.needs { background: var(--caution-tint); color: var(--caution-ink); }
+.convs li a.needs:hover { background: #f8e6d3; }
+.convs li a.needs[aria-current="page"] { background: var(--caution-tint); box-shadow: inset 3px 0 0 var(--caution); }
+/* Finished while you were elsewhere: bold title until you open it, like unread mail. */
+.convs li a.unseen .title { font-weight: 700; }
+
+/* Variant B: text pills */
+.pill { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; font-size: .75rem; font-weight: 600; border-radius: 999px; white-space: nowrap; }
+.pill .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+.pill-working { color: var(--lagoon); background: var(--lagoon-tint); }
+.pill-needs { color: #fff; background: var(--caution); }
+.pill-done { color: var(--ok); background: var(--ok-tint); }
+.pill-failed { color: var(--danger); background: var(--danger-tint); }
+
+/* Variant C: summary strip at the top of the list */
+.sum { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.sum a { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: .8rem; font-weight: 600; border-radius: 999px; text-decoration: none; }
+.sum .s-needs { color: #fff; background: var(--caution); }
+.sum .s-working { color: var(--lagoon); background: var(--lagoon-tint); }
+.sum .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+
+/* In-chat nudge: another conversation needs you */
+.nudge { display: flex; align-items: center; gap: 10px; margin: 0 28px; padding: 10px 14px; font-size: .95rem; color: var(--caution-ink); background: var(--caution-tint); border: 1px solid var(--caution-rule); border-radius: var(--r-sm); }
+.nudge .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--caution); flex: none; }
+.nudge a { margin-left: auto; font-weight: 600; color: var(--caution-ink); }
+
+/* Fake chat body */
+.fake-log { flex: 1; display: flex; flex-direction: column; gap: 16px; padding: 22px 28px; overflow: hidden; }
+.bubble-q { align-self: flex-end; max-width: 70%; padding: 10px 16px; color: #fff; background: var(--lagoon); border-radius: 18px 18px 4px 18px; }
+.bubble-a { max-width: 80%; padding: 14px 18px; background: var(--white); border: 1px solid var(--rule); border-radius: 18px 18px 18px 4px; }
+
+/* Mobile drawer toggle with a badge */
+.phone { width: 360px; border: 1px solid var(--rule); border-radius: 22px; overflow: hidden; background: var(--white); }
+.phone .chat-head { padding: 10px 16px; }
+.burger { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--rule); border-radius: 10px; color: var(--ink); }
+.burger .badge { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; font-size: .7rem; font-weight: 700; line-height: 18px; text-align: center; color: #fff; background: var(--caution); border: 2px solid var(--white); border-radius: 999px; }
+
+/* Browser tab strip */
+.tabs { display: flex; gap: 4px; padding: 8px 8px 0; background: #dfe3e8; border-radius: 12px 12px 0 0; }
+.btab { display: flex; align-items: center; gap: 8px; width: 250px; padding: 8px 12px; font-size: .85rem; background: #eef1f4; border-radius: 8px 8px 0 0; color: #333; }
+.btab.on { background: #fff; }
+.btab img { width: 16px; height: 16px; }
+.fav { position: relative; width: 16px; height: 16px; }
+.fav .d { position: absolute; right: -3px; bottom: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--caution); border: 1.5px solid #eef1f4; }
+.tabs-bottom { height: 14px; background: #fff; border: 1px solid #dfe3e8; border-top: 0; border-radius: 0 0 12px 12px; }
+</style>
+</head>
+<body class="mock">
+<div class="mock-wrap">
+
+<h1 class="page">Conversation status in the sidebar</h1>
+<p class="intro">Static mockup. When you run several conversations on one cluster, each row in the conversation list shows whether kagent is still working, is waiting for you, has finished or has failed. It reuses the app's own stylesheet, spinner and colours. None of this is wired up yet. Which states are possible depends on what kagent reports over A2A, which is still being checked.</p>
+
+<h2 class="sec">The four states</h2>
+<dl class="legend">
+  <dt><span class="st"><span class="spinner"></span></span></dt><dd><b>Working.</b> kagent is still replying. Uses the same spinner as the chat.</dd>
+  <dt><span class="st"><span class="st-needs"></span></span></dt><dd><b>Needs you.</b> kagent asked a question or wants a tool approved (A2A <code>input-required</code>). The whole row turns amber, the same colour as approvals in the chat.</dd>
+  <dt><span class="st st-done"><svg class="icon" viewBox="0 0 20 20"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg></span></dt><dd><b>Finished while you were away.</b> The title is bold and has a tick until you open it, then it goes back to showing the time.</dd>
+  <dt><span class="st st-failed"><svg class="icon" viewBox="0 0 20 20"><path d="M10 5v6M10 14.5v.01"/></svg></span></dt><dd><b>Failed or stopped.</b> Shown until you open the conversation.</dd>
+</dl>
+
+<!-- ======================= Full page, variant A ======================= -->
+<h2 class="sec">1. Full page, quiet markers (recommended)</h2>
+<p class="sec-note">You're reading "Pods restarting in payments". Two others are running, one needs an approval and one finished in the background. Rows that are settled show the time as they do today.</p>
+<div class="frame">
+  <header class="topbar">
+    <a class="brand" href="#"><span class="mark-glyph"><img src="../../internal/web/static/favicon.svg" alt="" width="18" height="18"></span>kagent portal</a>
+    <ol class="crumbs"><li><a href="#">Clusters</a></li><li aria-current="page">prod-sg-01</li></ol>
+  </header>
+  <div class="chat-layout">
+    <aside class="sidebar" aria-label="Conversations">
+      <a class="btn btn-new" href="#"><svg class="icon" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg>New conversation</a>
+      <ul class="convs">
+        <li class="group">Today</li>
+        <li><a href="#" class="needs" title="Waiting for you to approve a change"><span class="title">Scale down staging workers</span><span class="st"><span class="st-needs"></span></span><span class="sr-only">Needs your answer</span></a></li>
+        <li><a href="#" aria-current="page"><span class="title">Pods restarting in payments</span><span class="st"><span class="spinner"></span></span><span class="sr-only">kagent is working</span></a></li>
+        <li><a href="#"><span class="title">Which apps use the most memory?</span><span class="st"><span class="spinner"></span></span><span class="sr-only">kagent is working</span></a></li>
+        <li><a href="#" class="unseen"><span class="title">Is anything broken right now?</span><span class="st st-done"><svg class="icon" viewBox="0 0 20 20"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg></span><span class="sr-only">Finished, not read yet</span></a></li>
+        <li><a href="#"><span class="title">Ingress certificate expiry</span><span class="when">10:42</span></a></li>
+        <li class="group">Yesterday</li>
+        <li><a href="#"><span class="title">Summary of what's running</span><span class="when">Tue</span></a></li>
+        <li><a href="#"><span class="title">Why is the queue backing up?</span><span class="when">Tue</span></a></li>
+      </ul>
+      <div class="sidebar-foot"><p class="sidebar-note"><span>Everyone who can use kagent on this cluster sees these conversations.</span></p></div>
+    </aside>
+    <section class="chat-main">
+      <div class="chat-head"><h1>prod-sg-01</h1><span class="chat-site">on singapore</span><span class="agent-picker agent-single"><span class="agent-key">Agent</span><span class="agent-name">k8s-agent</span></span></div>
+      <div class="fake-log">
+        <div class="nudge"><span class="dot"></span><span><b>Scale down staging workers</b> is waiting for your approval.</span><a href="#">Open</a></div>
+        <div class="bubble-q">Why do pods in the payments namespace keep restarting?</div>
+        <div class="bubble-a">I'm checking the recent events and container logs for the payments pods…</div>
+        <div class="thinking"><span class="spinner"></span><span class="thinking-label">kagent is working</span><span class="thinking-time">0:24</span></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- ======================= Side-by-side variants ======================= -->
+<h2 class="sec">2. Three ways to mark the rows</h2>
+<p class="sec-note">The same five conversations each time. A takes the least space and keeps titles long. B spells out the state, so it doesn't rely on colour or shape, but it cuts titles shorter in a 272px sidebar. C adds a count at the top, which helps when the list scrolls.</p>
+<div class="cols">
+  <div>
+    <p class="col-label">A. Quiet markers <span>recommended</span></p>
+    <aside class="sidebar solo">
+      <ul class="convs">
+        <li><a href="#" class="needs"><span class="title">Scale down staging workers</span><span class="st"><span class="st-needs"></span></span></a></li>
+        <li><a href="#" aria-current="page"><span class="title">Pods restarting in payments</span><span class="st"><span class="spinner"></span></span></a></li>
+        <li><a href="#"><span class="title">Which apps use the most memory?</span><span class="st"><span class="spinner"></span></span></a></li>
+        <li><a href="#" class="unseen"><span class="title">Is anything broken right now?</span><span class="st st-done"><svg class="icon" viewBox="0 0 20 20"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg></span></a></li>
+        <li><a href="#" class="unseen"><span class="title">Restart the cache deployment</span><span class="st st-failed"><svg class="icon" viewBox="0 0 20 20"><path d="M10 5v6M10 14.5v.01"/></svg></span></a></li>
+      </ul>
+    </aside>
+  </div>
+  <div>
+    <p class="col-label">B. Text pills</p>
+    <aside class="sidebar solo">
+      <ul class="convs">
+        <li><a href="#"><span class="title">Scale down staging workers</span><span class="pill pill-needs">Needs you</span></a></li>
+        <li><a href="#" aria-current="page"><span class="title">Pods restarting in payments</span><span class="pill pill-working"><span class="spinner"></span>Working</span></a></li>
+        <li><a href="#"><span class="title">Which apps use the most memory?</span><span class="pill pill-working"><span class="spinner"></span>Working</span></a></li>
+        <li><a href="#"><span class="title">Is anything broken right now?</span><span class="pill pill-done">Done</span></a></li>
+        <li><a href="#"><span class="title">Restart the cache deployment</span><span class="pill pill-failed">Failed</span></a></li>
+      </ul>
+    </aside>
+  </div>
+  <div>
+    <p class="col-label">C. Markers plus a summary</p>
+    <aside class="sidebar solo">
+      <div class="sum"><a href="#" class="s-needs">1 needs you</a><a href="#" class="s-working"><span class="spinner"></span>2 working</a></div>
+      <ul class="convs">
+        <li><a href="#" class="needs"><span class="title">Scale down staging workers</span><span class="st"><span class="st-needs"></span></span></a></li>
+        <li><a href="#" aria-current="page"><span class="title">Pods restarting in payments</span><span class="st"><span class="spinner"></span></span></a></li>
+        <li><a href="#"><span class="title">Which apps use the most memory?</span><span class="st"><span class="spinner"></span></span></a></li>
+        <li><a href="#" class="unseen"><span class="title">Is anything broken right now?</span><span class="st st-done"><svg class="icon" viewBox="0 0 20 20"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg></span></a></li>
+        <li><a href="#" class="unseen"><span class="title">Restart the cache deployment</span><span class="st st-failed"><svg class="icon" viewBox="0 0 20 20"><path d="M10 5v6M10 14.5v.01"/></svg></span></a></li>
+      </ul>
+    </aside>
+  </div>
+</div>
+
+<!-- ======================= Mobile + browser tab ======================= -->
+<h2 class="sec">3. When the list is out of sight</h2>
+<p class="sec-note">On narrow screens the sidebar is a drawer, so the menu button carries a count of conversations that need you. When the portal is a background browser tab, the page title and favicon change: "(1) Needs you · prod-sg-01". Both are optional extras on top of section 1.</p>
+<div class="cols" style="align-items:start">
+  <div class="phone">
+    <div class="chat-head">
+      <span class="burger"><svg class="icon" viewBox="0 0 20 20"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/></svg><span class="badge">1</span></span>
+      <h1>prod-sg-01</h1><span class="chat-site">on singapore</span>
+    </div>
+    <div class="fake-log" style="padding:16px">
+      <div class="bubble-q">Why do pods in payments keep restarting?</div>
+      <div class="thinking"><span class="spinner"></span><span class="thinking-label">kagent is working</span><span class="thinking-time">0:24</span></div>
+    </div>
+  </div>
+  <div>
+    <div class="tabs">
+      <div class="btab"><span class="fav"><img src="../../internal/web/static/favicon.svg" alt=""><span class="d"></span></span>(1) Needs you · prod-sg-01</div>
+      <div class="btab on"><img src="https://www.gstatic.com/images/branding/product/1x/docs_2020q4_48dp.png" alt="" style="display:none"><span style="width:16px;height:16px;border-radius:3px;background:#c7d0d9"></span>Some other site</div>
+    </div>
+    <div class="tabs-bottom"></div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

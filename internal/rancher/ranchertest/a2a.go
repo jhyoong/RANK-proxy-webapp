@@ -534,6 +534,13 @@ func (f *Fake) TasksCalls() int {
 	return f.tasksCalls
 }
 
+// SessionListCalls returns how many api/sessions/agent/{ns}/{name} requests reached a known cluster.
+func (f *Fake) SessionListCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listSessCalls
+}
+
 // sessionsPrelude records the request and applies the Deny, SessionStatus and TasksStatus
 // knobs. It reports whether the handler should go on.
 func (f *Fake) sessionsPrelude(w http.ResponseWriter, r *http.Request, cl *FakeCluster, user string, tasks bool) bool {
@@ -542,6 +549,8 @@ func (f *Fake) sessionsPrelude(w http.ResponseWriter, r *http.Request, cl *FakeC
 	f.sessionsURL, f.sessionsHeaders = &u, r.Header.Clone()
 	if tasks {
 		f.tasksCalls++
+	} else {
+		f.listSessCalls++
 	}
 	f.mu.Unlock()
 	if cl.Deny[user] {
@@ -593,13 +602,17 @@ func (f *Fake) sessionTasks(w http.ResponseWriter, r *http.Request, cl *FakeClus
 		return
 	}
 	f.mu.Lock()
-	tasks, found := "", false
+	tasks, found, code := "", false, 0
 	for _, s := range cl.Sessions {
 		if s.ID == id {
-			tasks, found = s.TasksJSON, true
+			tasks, found, code = s.TasksJSON, true, s.TasksStatus
 		}
 	}
 	f.mu.Unlock()
+	if code != 0 {
+		http.Error(w, "forced", code)
+		return
+	}
 	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": true, "message": "not found"})
 		return
