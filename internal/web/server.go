@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -346,6 +347,51 @@ var loginErrors = map[string]string{
 	"limited":     "Too many login attempts; try again later",
 }
 
+// limitedMessage is the rate-limit error for the ?until= unlock time (Unix
+// seconds) set by redirectLimited. A missing or implausible time, such as one
+// from an edited link, gives the plain loginErrors message.
+func (s *server) limitedMessage(until string) string {
+	sec, err := strconv.ParseInt(until, 10, 64)
+	now, window := s.now(), s.cfg.Login.AttemptWindow
+	if err != nil || sec > now.Add(window+time.Second).Unix() {
+		return loginErrors["limited"]
+	}
+	left := time.Unix(sec, 0).Sub(now)
+	if left <= 0 {
+		return "Too many login attempts; you can try again now"
+	}
+	return "Too many login attempts; try again in " + waitText(min(left, window))
+}
+
+// waitText writes d in words, rounded up to a whole second: "14 minutes 32
+// seconds". Zero parts are left out.
+func waitText(d time.Duration) string {
+	secs := int64((d + time.Second - 1) / time.Second)
+	var parts []string
+	for _, p := range []struct {
+		n    int64
+		unit string
+	}{{secs / 3600, "hour"}, {secs / 60 % 60, "minute"}, {secs % 60, "second"}} {
+		switch {
+		case p.n == 1:
+			parts = append(parts, "1 "+p.unit)
+		case p.n > 1:
+			parts = append(parts, strconv.FormatInt(p.n, 10)+" "+p.unit+"s")
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// redirectLimited sends a rate-limited login back to the login page with the
+// time it may be retried. Both limits must have cleared by then, so the longer
+// wait counts; the extra second rounds up, as a limit clears only after its
+// window has fully passed.
+func (s *server) redirectLimited(w http.ResponseWriter, r *http.Request, ipKey, userKey, next string) {
+	wait := max(s.ipLim.Wait(ipKey), s.userLim.Wait(userKey))
+	until := strconv.FormatInt(s.now().Add(wait).Unix()+1, 10)
+	http.Redirect(w, r, loginURL(url.Values{"e": {"limited"}, "until": {until}}, next), http.StatusSeeOther)
+}
+
 func (s *server) index(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	next := safeNext(q.Get("next"))
@@ -353,7 +399,11 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, cmp.Or(next, "/home"), http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, "login", pageData{Error: loginErrors[q.Get("e")], Expired: q.Get("expired") == "1", Next: next})
+	msg := loginErrors[q.Get("e")]
+	if q.Get("e") == "limited" {
+		msg = s.limitedMessage(q.Get("until"))
+	}
+	s.render(w, r, http.StatusOK, "login", pageData{Error: msg, Expired: q.Get("expired") == "1", Next: next})
 }
 
 // failureCode picks the ?e= code for a failed login.
@@ -415,12 +465,12 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	key := session.UserKey(username)
 	if !s.ipLim.Reserve(ipKey) {
 		s.log.Warn("login rate limited", "event", "login_rate_limited", "username", key, "ip", ip.String(), "scope", "ip")
-		http.Redirect(w, r, loginURL(url.Values{"e": {"limited"}}, next), http.StatusSeeOther)
+		s.redirectLimited(w, r, ipKey, key, next)
 		return
 	}
 	if !s.userLim.Reserve(key) {
 		s.log.Warn("login rate limited", "event", "login_rate_limited", "username", key, "ip", ip.String(), "scope", "user")
-		http.Redirect(w, r, loginURL(url.Values{"e": {"limited"}}, next), http.StatusSeeOther)
+		s.redirectLimited(w, r, ipKey, key, next)
 		return
 	}
 	// A client that hangs up must not cancel the Rancher call: AD may already

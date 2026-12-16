@@ -46,7 +46,7 @@
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit" class="btn btn-primary">Sign in</button>
-    <p class="login-foot">Need help? {{with .UI.SupportEmail}}<a href="mailto:{{.}}">{{.}}</a>{{else}}Contact your platform team.{{end}}</p>
+    <p class="login-foot">Need help? {{with .UI.SupportEmail}}<a href="mailto:{{.}}">Send us an email!</a>{{else}}Contact your platform team.{{end}}</p>
   </form>
 </div>
 <script src="/static/login.js" defer></script>
