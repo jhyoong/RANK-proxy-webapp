@@ -332,15 +332,15 @@
 
   function addNotice(text, cls) { return append(el('div', cls ? 'notice ' + cls : 'notice', text)); }
 
-  // addError draws an error notice. One that says "contact" names the support
-  // address as a mailto link, when one is configured.
+  // addError draws an error notice. One that says "contact" gets a mailto link
+  // to the support address, when one is configured.
   function addError(text) {
     var n = addNotice(text, 'error');
     if (/contact/i.test(text) && supportEmail) {
       var end = /[.!?]$/.test(text) ? text.slice(-1) : '';
       n.textContent = end ? text.slice(0, -1) : text;
       n.appendChild(document.createTextNode(' ('));
-      n.appendChild(link('mailto:' + supportEmail, supportEmail));
+      n.appendChild(link('mailto:' + supportEmail, 'send us an email'));
       n.appendChild(document.createTextNode(')' + end));
     }
     return n;

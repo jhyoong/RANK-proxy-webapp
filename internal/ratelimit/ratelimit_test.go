@@ -155,3 +155,27 @@ func TestReserve_RefusedDoesNotExtend(t *testing.T) {
 		t.Fatal("refused call extended the window")
 	}
 }
+
+func TestWait(t *testing.T) {
+	now, c := clock()
+	l := New(2, 15*time.Minute, now)
+	if l.Wait("a") != 0 {
+		t.Fatal("unseen key waits")
+	}
+	l.Reserve("a")
+	if l.Wait("a") != 0 {
+		t.Fatal("key under the limit waits")
+	}
+	l.Reserve("a")
+	*c = c.Add(4 * time.Minute)
+	if got := l.Wait("a"); got != 11*time.Minute {
+		t.Fatalf("got %v", got)
+	}
+	*c = c.Add(12 * time.Minute)
+	if l.Wait("a") != 0 {
+		t.Fatal("expired key waits")
+	}
+	if New(0, time.Minute, now).Wait("a") != 0 {
+		t.Fatal("no limit, but waits")
+	}
+}

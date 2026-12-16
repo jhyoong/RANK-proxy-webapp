@@ -1664,11 +1664,73 @@ func TestLogin_UserLimit(t *testing.T) {
 		}
 	}
 	rr := hs.do("POST", "/login", loginForm("jdoe"), nil)
-	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/?e=limited" || hs.stub.calls() != 3 {
+	if rr.Code != http.StatusSeeOther || !isLimited(rr) || hs.stub.calls() != 3 {
 		t.Fatalf("4th: %d %q calls %d", rr.Code, rr.Header().Get("Location"), hs.stub.calls())
 	}
 	if !strings.Contains(hs.do("GET", "/?e=limited", nil, nil).Body.String(), "Too many login attempts; try again later") {
 		t.Fatal("message missing")
+	}
+}
+
+// isLimited reports whether rr redirects to the rate-limited login page with
+// an unlock time.
+func isLimited(rr *httptest.ResponseRecorder) bool {
+	return limitedRe.MatchString(rr.Header().Get("Location"))
+}
+
+var limitedRe = regexp.MustCompile(`^/\?e=limited&until=\d+$`)
+
+func TestLogin_LimitedShowsWait(t *testing.T) {
+	hs := newHarness(t, true)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	hs.srv.now = func() time.Time { return now }
+	hs.srv.cfg.Login.AttemptWindow = 15 * time.Minute
+	hs.srv.userLim = ratelimit.New(1, 15*time.Minute, hs.srv.now)
+	hs.srv.ipLim = ratelimit.New(2, 15*time.Minute, hs.srv.now)
+	hs.stub.result = failResult()
+	hs.do("POST", "/login", loginForm("jdoe"), nil)
+
+	page := func(loc string) string { return hs.do("GET", loc, nil, nil).Body.String() }
+	now = now.Add(5*time.Minute + 29*time.Second)
+	// Refused per user, but the attempt also used up the IP's limit, whose
+	// window runs from now: the longer wait is the one that matters.
+	rr := hs.do("POST", "/login", loginForm("jdoe"), nil)
+	if !isLimited(rr) {
+		t.Fatalf("location %q", rr.Header().Get("Location"))
+	}
+	loc := rr.Header().Get("Location")
+	if !strings.Contains(page(loc), "Too many login attempts; try again in 15 minutes<") {
+		t.Fatal("wait missing")
+	}
+	// A refused attempt does not extend the wait, and a refresh counts down.
+	now = now.Add(28 * time.Second)
+	if got := hs.do("POST", "/login", loginForm("jdoe"), nil).Header().Get("Location"); got != loc {
+		t.Fatalf("wait moved: %q then %q", loc, got)
+	}
+	if !strings.Contains(page(loc), "try again in 14 minutes 33 seconds<") {
+		t.Fatal("wait not counted down")
+	}
+	now = now.Add(15 * time.Minute)
+	if !strings.Contains(page(loc), "Too many login attempts; you can try again now") {
+		t.Fatal("elapsed wait")
+	}
+	for _, bad := range []string{"x", "", "99999999999", "9223372036854775807"} {
+		if !strings.Contains(page("/?e=limited&until="+bad), "Too many login attempts; try again later") {
+			t.Errorf("until=%q: no fallback", bad)
+		}
+	}
+}
+
+func TestWaitText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Millisecond:             "1 second",
+		59*time.Second + 1:           "1 minute",
+		61 * time.Second:             "1 minute 1 second",
+		2*time.Hour + 30*time.Second: "2 hours 30 seconds",
+	} {
+		if got := waitText(d); got != want {
+			t.Errorf("%v: %q, want %q", d, got, want)
+		}
 	}
 }
 
@@ -1679,7 +1741,7 @@ func TestLogin_UsernameCaseFolded(t *testing.T) {
 		hs.do("POST", "/login", loginForm(u), nil)
 	}
 	rr := hs.do("POST", "/login", loginForm("JDOE"), nil)
-	if rr.Header().Get("Location") != "/?e=limited" || hs.stub.calls() != 3 {
+	if !isLimited(rr) || hs.stub.calls() != 3 {
 		t.Fatalf("%q calls %d", rr.Header().Get("Location"), hs.stub.calls())
 	}
 }
@@ -1691,7 +1753,7 @@ func TestLogin_IPLimit(t *testing.T) {
 		hs.do("POST", "/login", loginForm("user"+strings.Repeat("x", i)), nil)
 	}
 	rr := hs.do("POST", "/login", loginForm("another"), nil)
-	if rr.Header().Get("Location") != "/?e=limited" || hs.stub.calls() != 20 {
+	if !isLimited(rr) || hs.stub.calls() != 20 {
 		t.Fatalf("%q calls %d", rr.Header().Get("Location"), hs.stub.calls())
 	}
 }
@@ -1962,7 +2024,7 @@ func TestLogin_ClientAbortNoRefund(t *testing.T) {
 	}
 	hs.stub.onLogin = nil
 	rr := hs.do("POST", "/login", loginForm("jdoe"), nil)
-	if rr.Header().Get("Location") != "/?e=limited" || hs.stub.calls() != 3 {
+	if !isLimited(rr) || hs.stub.calls() != 3 {
 		t.Fatalf("4th: %q calls %d", rr.Header().Get("Location"), hs.stub.calls())
 	}
 }
@@ -1976,7 +2038,7 @@ func TestLogin_TimeoutNoRefund(t *testing.T) {
 		}
 	}
 	rr := hs.do("POST", "/login", loginForm("jdoe"), nil)
-	if rr.Header().Get("Location") != "/?e=limited" || hs.stub.calls() != 3 {
+	if !isLimited(rr) || hs.stub.calls() != 3 {
 		t.Fatalf("4th: %q calls %d", rr.Header().Get("Location"), hs.stub.calls())
 	}
 }
@@ -1991,7 +2053,7 @@ func TestLogin_DomainFormsShareBucket(t *testing.T) {
 	}
 	for _, u := range []string{" JDoe ", `CORP\JDoe`, "JDOE@corp.example"} {
 		rr := hs.do("POST", "/login", loginForm(u), nil)
-		if rr.Header().Get("Location") != "/?e=limited" {
+		if !isLimited(rr) {
 			t.Fatalf("%q: %q", u, rr.Header().Get("Location"))
 		}
 	}
@@ -2017,7 +2079,7 @@ func TestLogin_SuccessReleasesIP(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		hs.do("POST", "/login", loginForm(fmt.Sprintf("bad%d", i)), nil)
 	}
-	if rr := hs.do("POST", "/login", loginForm("bad9"), nil); rr.Header().Get("Location") != "/?e=limited" {
+	if rr := hs.do("POST", "/login", loginForm("bad9"), nil); !isLimited(rr) {
 		t.Fatalf("after failures: %q", rr.Header().Get("Location"))
 	}
 }
@@ -2029,7 +2091,7 @@ func TestLogin_IPv6SharesSlash64(t *testing.T) {
 	bg := context.Background()
 	hs.doCtx(bg, "[2001:db8::1]:1234", loginForm("a"))
 	hs.doCtx(bg, "[2001:db8::2]:1234", loginForm("b"))
-	if rr := hs.doCtx(bg, "[2001:db8::ffff:1]:1234", loginForm("c")); rr.Header().Get("Location") != "/?e=limited" {
+	if rr := hs.doCtx(bg, "[2001:db8::ffff:1]:1234", loginForm("c")); !isLimited(rr) {
 		t.Fatalf("same /64: %q", rr.Header().Get("Location"))
 	}
 	if rr := hs.doCtx(bg, "[2001:db8:0:1::1]:1234", loginForm("d")); rr.Header().Get("Location") != "/?e=failed" {
@@ -2078,7 +2140,7 @@ func TestLogin_ShowsUIConfig(t *testing.T) {
 		LoginHelp: "See https://wiki.example/x\n\nMail ops@example.com", SupportEmail: "platform@example.com"})
 	body := hs.do("GET", "/", nil, nil).Body.String()
 	for _, want := range []string{"banner-warning", "Maintenance &lt;b&gt;Sat&lt;/b&gt;", `href="https://wiki.example/x"`,
-		`href="mailto:ops@example.com"`, `href="mailto:platform@example.com"`, "Sign in", "AI assistant for Rancher-managed clusters"} {
+		`href="mailto:ops@example.com"`, `Need help? <a href="mailto:platform@example.com">Send us an email!</a>`, "Sign in", "AI assistant for Rancher-managed clusters"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("login missing %q", want)
 		}
@@ -2142,7 +2204,7 @@ func TestShell_UserMenu(t *testing.T) {
 	hs.srv.ui.Set(config.UIConfig{SupportEmail: "platform@example.com"})
 	c := hs.login(t)
 	body := hs.do("GET", "/home", nil, c).Body.String()
-	for _, want := range []string{"kagent portal", `<details class="user-menu">`, "jdoe", `href="mailto:platform@example.com"`, "v-test",
+	for _, want := range []string{"kagent portal", `<details class="user-menu">`, "jdoe", `Need help? <a href="mailto:platform@example.com">Send us an email!</a>`, "v-test",
 		`action="/logout"`, `name="csrf" value="` + hs.csrfOf(t, c) + `"`, "Sign out"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("shell missing %q", want)
@@ -2232,7 +2294,7 @@ func TestCluster_Unavailable(t *testing.T) {
 			}
 			for _, want := range []string{"kagent isn't available on this cluster",
 				"It may not be installed, may not be running, or your account may not have access to it.",
-				`Contact the platform team at <a href="mailto:platform@example.com">platform@example.com</a>`,
+				`<a href="mailto:platform@example.com">Email the platform team</a> for help.`,
 				"Reference: " + string(oc) + " · prod-east", ">Back to clusters</a>", `href="/home"`} {
 				if !strings.Contains(body, want) {
 					t.Errorf("body missing %q", want)
@@ -2255,7 +2317,7 @@ func TestCluster_UnavailableNoSupportEmail(t *testing.T) {
 	hs.cl.check = clusters.CheckResult{Outcome: clusters.OutcomeNotInstalled}
 	c := hs.login(t)
 	body := hs.do("GET", "/clusters/site-1/c-abc12", nil, c).Body.String()
-	if !strings.Contains(body, "Contact your platform team.") || strings.Contains(body, "Contact the platform team at") {
+	if !strings.Contains(body, "Contact your platform team.") || strings.Contains(body, "Email the platform team") {
 		t.Fatal("fallback contact line wrong")
 	}
 }

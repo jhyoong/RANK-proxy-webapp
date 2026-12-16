@@ -65,6 +65,21 @@ func (l *Limiter) Reserve(key string) bool {
 	return true
 }
 
+// Wait returns how long until key's window ends, or 0 if key is not at its
+// limit. Reserve allows key again once strictly more than this has passed.
+func (l *Limiter) Wait(key string) time.Duration {
+	if l.limit <= 0 {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[key]
+	if !ok || e.count < l.limit {
+		return 0
+	}
+	return max(0, l.window-l.now().Sub(e.start))
+}
+
 // Release gives one attempt back, never going below 0.
 func (l *Limiter) Release(key string) {
 	l.mu.Lock()

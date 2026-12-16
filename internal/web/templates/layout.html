@@ -27,7 +27,7 @@ product name follows it), else a speech bubble on a teal tile. */}}
     <summary><span class="avatar" aria-hidden="true">{{initial .Username}}</span><span class="user-name">{{.Username}}</span><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary>
     <div class="user-menu-panel">
       <p class="user-menu-who">Signed in as <strong>{{.Username}}</strong></p>
-      {{with $.UI.SupportEmail}}<p>Support: <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p>Need help? Contact your platform team.</p>{{end}}
+      {{with $.UI.SupportEmail}}<p>Need help? <a href="mailto:{{.}}">Send us an email!</a></p>{{else}}<p>Need help? Contact your platform team.</p>{{end}}
       <p>{{template "feedback-link" (feedbackLink $ "menu")}}</p>
       <form method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{.CSRF}}">

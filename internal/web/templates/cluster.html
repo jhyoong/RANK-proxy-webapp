@@ -69,7 +69,7 @@
   <h1>kagent isn't available on this cluster</h1>
   <p>It may not be installed, may not be running, or your account may not have access to it.</p>
   {{end}}
-  {{with .UI.SupportEmail}}<p class="notice">Contact the platform team at <a href="mailto:{{.}}">{{.}}</a></p>{{else}}<p class="notice">Contact your platform team.</p>{{end}}
+  {{with .UI.SupportEmail}}<p class="notice"><a href="mailto:{{.}}">Email the platform team</a> for help.</p>{{else}}<p class="notice">Contact your platform team.</p>{{end}}
   <p class="reference">Reference: {{.Check.Outcome}} · {{.Row.DisplayName}}{{with .AgentQuery}} · {{$.Agent.String}}{{end}}</p>
   <a class="btn" href="/home">Back to clusters</a>
 </div>
