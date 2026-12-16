@@ -108,7 +108,8 @@ ui:
   # separate paragraphs; http(s) URLs and email addresses become links.
   login_help: ""
   # Support contact (bare address) shown on the login page, the unavailable
-  # screen, error messages and the user menu, as a mailto: link.
+  # screen, error messages and the user menu, as a mailto: link. The link
+  # has its own text; the address itself is not shown.
   support_email: ""
   # Placeholder shown in the login form's username field, so users know
   # which account to sign in with. One line, max 100 characters. Remove the
